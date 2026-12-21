@@ -1,12 +1,12 @@
 # v1.3.0 — Release notes and verification
 
-Release text prepared on 2026-10-24 for **1.3.0 / versionCode 11**. The implementation includes
-M6/M7, the subsequent Details refinements and the device-local text-size slider, committed in
-`ae735f0` and `a5271bd`. A signed APK is present and verified below. Publication has not been
-performed. The extended milestone's final M8 global audit and renewed closure remain open;
-the 2026-10-22 closure certifies only its original snapshot. The owner subsequently adds automatic
-update notices to v1.3.0. **The signed APK and SHA256 below predate that addition and are a historical
-artifact record, not the candidate for the extended release. Rebuild, sign and reverify before publication.**
+Release text refreshed on 2026-10-28 for **1.3.0 / versionCode 11**. The extended M6–M8 scope,
+Details refinements, device-local text size, automatic update notices and final cleanup are
+verified within the [M8 record](../BINGEE_DEVELOPMENT_ROADMAP_AND_CHECKLIST.md#m8-verification-checkpoint--2026-10-27),
+including the owner's manual TalkBack confirmation. The owner-built signed APK found at
+`app/release/app-release.apk` is verified below and copied to the Desktop as `bingee-v1.3.0.apk`.
+The 2026-10-24 artifact record is retained as historical evidence. No rebuild, re-signing,
+installation, publication or new commit is performed in this preparation task.
 
 ## Release title
 
@@ -27,8 +27,47 @@ bingee v1.3.0 — Details, History & Text Size
 - Existing libraries and Backup v3 remain compatible, with restore support for v1/v2/v3.
 - Checks official GitHub releases at each app opening/foreground return and shows a dismissible
   notice only when a newer stable version exists. Offline, errors and current versions remain silent.
+- Internal cleanup removes unused Library paths and shares backup export handling while preserving
+  local progress and backup compatibility.
 
-## Signed APK — 2026-10-24
+### APK checksum
+
+Asset: **bingee-v1.3.0.apk** · Android 13 or later.
+
+SHA256:
+
+```text
+4DD2315F1190F6C56D89E35EFEF6E21E7BE0DBDFE7711E608AB23A4C55E6429B  bingee-v1.3.0.apk
+```
+
+## Signed APK — 2026-10-28
+
+| Field | Verified value |
+| --- | --- |
+| Asset | `bingee-v1.3.0.apk` |
+| Source file | `app/release/app-release.apk` (ignored build artifact) |
+| Desktop copy | `C:\Users\thoma\Desktop\bingee-v1.3.0.apk` |
+| Application ID | `com.cydoniancitizen.bingee` |
+| Version | `1.3.0` / code `11` |
+| Minimum / target SDK | `33` (Android 13) / `36` |
+| Size | `6,439,258` bytes |
+| Signature | APK Signature Scheme v2 verified; one signer; same certificate as the 2026-10-24 artifact |
+
+`apksigner verify --verbose --print-certs` passes; `aapt2 dump badging` confirms package/version,
+minimum/target SDK and launcher. The SHA256 above matches both the original and Desktop copy.
+These are read-only artifact checks, not a source-to-binary equivalence proof or runtime smoke
+of the exact signed/minified APK. The app was not installed or rebuilt for this task.
+
+To reproduce the checksum from the repository root:
+
+```powershell
+Get-FileHash -LiteralPath app/release/app-release.apk -Algorithm SHA256
+```
+
+## Historical signed APK — 2026-10-24
+
+This older artifact predates automatic update notices and the final cleanup. Its checksum is
+historical; use the 2026-10-28 asset and checksum above for the current release preparation.
 
 | Field | Verified value |
 | --- | --- |
@@ -55,6 +94,21 @@ Get-FileHash -LiteralPath app/release/bingee-v1.3.0.apk -Algorithm SHA256
 ```
 
 ## Current verification and remaining gates
+
+The [2026-10-27 M8 checkpoint](../BINGEE_DEVELOPMENT_ROADMAP_AND_CHECKLIST.md#m8-verification-checkpoint--2026-10-27)
+supersedes the dated evidence below: the whole-project Ponytail audit and four cleanup findings
+are complete. Host gates pass with 546 JVM tests, Spotless, lint (zero errors/29 warnings), debug,
+AndroidTest and unsigned release builds; matching-source JVM/lint/R8 results are reused from the
+verified cleanup. The obsolete query-options test accounts for the count reduction from 547.
+The full Android suite passes 445 EN cases and 56 focused IT cases on HONOR/API 33, with an
+isolated package. The owner confirms all requested manual TalkBack flows in Italian, including
+Episode/Movie editors and Settings text size 100→150→100%. M8 and the extended source scope
+are closed within the recorded limits; this does not certify global v1.3.4 accessibility or the
+signed artifact. The owner-built 2026-10-28 signed APK now passes signature/metadata/checksum
+verification and has an identical Desktop copy. Runtime smoke of these exact signed bytes has
+not been performed; the older 2026-10-24 checksum remains historical.
+
+### Earlier verification checkpoints
 
 The automatic-update checkpoint passes all **547 JVM tests**, Spotless, lint (0 errors/55 existing
 warnings), debug and AndroidTest builds. On HONOR CMA-LX1 / Android 13, 9 Popup/About/Privacy cases
@@ -84,8 +138,9 @@ EN/IT locale; text-size work adds 8 Android cases in EN and 5 Settings UI cases 
 real Activity recreation/relaunch and Home text scaling. These focused checks complement M6/M7
 and do not replace the earlier full 415-case Android suite with a new complete-app run.
 
-The fresh final whole-project Ponytail audit and renewed M8 closure remain open. Manual TalkBack
-for the new Episode/Settings/Home layouts and the exact signed-APK runtime smoke are not claimed.
+At that checkpoint the fresh whole-project Ponytail audit and renewed M8 closure remained open.
+Manual TalkBack for the new Episode/Settings/Home layouts and exact signed-APK runtime smoke
+were not claimed; the 2026-10-27 record above supplies the later audit and manual outcome.
 The earlier owner-accepted Details/History TalkBack retains its original scope; physical tablet
 verification remains explicitly excluded. The monthly viewing heatmap remains an unapproved proposal.
 
@@ -106,7 +161,7 @@ The shared date dialog also retains its unsaved choice/date across recreation.
 
 The [canonical M6 record](../BINGEE_DEVELOPMENT_ROADMAP_AND_CHECKLIST.md#m6--episode-details-and-editable-viewing-date)
 documents tests, native compositions and limits. Its 99 distinct Android cases are scoped
-regressions, not a new complete-app suite. The new page has no manual TalkBack certification;
+regressions, not a new complete-app suite. At that checkpoint the new page had no manual TalkBack certification;
 the earlier owner-accepted Details/History checks retain their original scope. The renewed final
 global audit/release gates remain M8. No commit, signing, publication or personal-app installation was performed at that M6 checkpoint.
 

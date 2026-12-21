@@ -45,3 +45,4 @@ milestone and are not the current database version. The export in `app/schemas/`
 | [0030](0030-portable-empty-season-evidence-room-v7.md) | Portable empty-season evidence and Room v7 |
 | [0031](0031-portable-user-preferences-backup-v3-room-v8.md) | Portable user preferences, Backup v3, and Room v8 |
 | [0032](0032-recoverable-notification-claims-room-v9.md) | Recoverable notification claims in Room v9 |
+| [0033](0033-tmdb-aliases-room-v12.md) | Preserve TMDB aliases in Room 12 |

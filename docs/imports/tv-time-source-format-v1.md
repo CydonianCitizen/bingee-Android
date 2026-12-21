@@ -50,8 +50,8 @@ other cache files and directories; cleanup errors do not prevent startup.
 
 Additional parser limits are JSON depth 64, 32 MiB per JSON record, 8,192 characters per string,
 100,000 list items and 2,000 retained warnings. Aggregate title/season/episode limits are
-50,000 / 100,000 / 100,000, shared with [Backup v3](../backup-format-v3.md). These limits do not
-broaden the supported source profile.
+50,000 / 100,000 / 100,000. These limits apply to the documented source profile. Backup v3
+shares the title and season limits and has its own episode limits. See the [backup contract](../backup-format-v3.md).
 
 ## Text contract
 

@@ -465,7 +465,7 @@
         },
         "episodes": {
           "type": "array",
-          "maxItems": 100000,
+          "maxItems": 500000,
           "items": {
             "$ref": "#/$defs/episode"
           }
@@ -500,7 +500,7 @@
         },
         "episodeProgress": {
           "type": "array",
-          "maxItems": 100000,
+          "maxItems": 500000,
           "items": {
             "$ref": "#/$defs/episodeProgress"
           }

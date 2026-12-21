@@ -4,6 +4,17 @@
 
 Questo repository contiene un'app Android open source, local-first, per tenere traccia di film, serie TV e, in una fase successiva, anime.
 
+Checkpoint corrente del 27 ottobre 2026: audit globale Ponytail e quattro correzioni autorizzate
+completati nel commit `9fa684b`. Gate host verificati: 546 JVM, Spotless, lint senza errori
+(29 warning), debug/AndroidTest e release non firmata; risultati JVM/lint/R8 sullo stesso codice
+riusati dalla verifica del cleanup. Passano 445 test Android completi EN e 56 mirati IT su
+HONOR/API 33, con pacchetto isolato. Il proprietario conferma tutti i percorsi TalkBack richiesti:
+Home/Cerca/Il tuo bingee, Storia/generi, episodio/data/visto, film/data/voto e slider 100→150→100%,
+UI italiana/scura, 360 dp/font sistema 1.0. M8 e lo scope esteso v1.3.0 sono verificati e chiusi
+nei limiti documentati; non è una certificazione globale v1.3.4 o dell'APK firmata.
+Il [record M8](BINGEE_DEVELOPMENT_ROADMAP_AND_CHECKLIST.md#m8-verification-checkpoint--2026-10-27)
+aggiorna i checkpoint storici seguenti. Nessuna firma, pubblicazione o nuovo commit in questo task.
+
 Estensione successiva richiesta il 22 ottobre 2026: aggiungere alla v1.3.0 le milestone M6–M8
 per dettaglio episodio/data modificabile e ritocchi Home/Il tuo bingee/Cerca, prima di un nuovo
 audit globale finale Ponytail su over-engineering e dead code. Il proprietario autorizza successivamente

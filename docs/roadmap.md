@@ -4,10 +4,18 @@ This document retains earlier delivery summaries. The [canonical development roa
 
 ## Current v1.3.0 extension — 2026-10-22
 
+Current status on 2026-10-27: the whole-project Ponytail audit and cleanup are complete in
+`9fa684b`; host gates pass with 546 JVM tests and zero lint errors (29 warnings). The full Android
+suite passes 445 EN cases, plus 56 focused IT cases on HONOR/API 33. The owner confirms all
+requested manual TalkBack flows in Italian, including Episode/Movie editors and text size
+100→150→100%. The [M8 checkpoint](../BINGEE_DEVELOPMENT_ROADMAP_AND_CHECKLIST.md#m8-verification-checkpoint--2026-10-27)
+closes the extended milestone within the documented scope and supersedes the historical pending
+statements below. Signing and exact release-artifact verification remain separate.
+
 After the earlier closure below, the owner requested planning of Episode Details with an editable
 viewing date, focused Home/title/button refinements, History inside Collection, and four visible
 genres followed by “See more”. The added M6–M8 scope precedes a fresh final global Ponytail audit
-for over-engineering/dead code. **The extended milestone is open.** The owner subsequently authorized
+for over-engineering/dead code. The extended milestone reopened at that checkpoint. The owner subsequently authorized
 M6 implementation using the existing database where possible; M6 is now verified within the
 [documented scope](../BINGEE_DEVELOPMENT_ROADMAP_AND_CHECKLIST.md#m6--episode-details-and-editable-viewing-date),
 with Room/backup unchanged. The owner authorized M7 on 2026-10-23 without commits; its
@@ -17,7 +25,7 @@ device-local Settings text-size slider are also verified. Local commits `ae735f0
 record this work; earlier no-commit statements describe their respective checkpoints. On
 2026-10-24 the owner requests release preparation: [title, notes and existing signed-APK SHA256](release-notes-1.3.0.md)
 are recorded. That source checkpoint includes all 541 JVM tests and focused native checks. The renewed
-M8 global audit/release gates remain open; publication and exact signed-APK runtime smoke have
+M8 global audit/release gates remained open at that checkpoint; publication and exact signed-APK runtime smoke have
 not been performed.
 On 2026-10-24 the owner also requires automatic update checks at every app opening/foreground
 return, reusing the official GitHub release checker. Only a newer stable release shows a
@@ -301,7 +309,7 @@ See [v1.2.3 release notes](release-notes-1.2.3.md) for the changed behavior. The
 
 ## Current data portability hardening
 
-- Current Room v9 stores portable appearance, spoiler, and collection-view settings with the other restorable preferences. Room v8 introduced their one-time DataStore bridge; v9 adds recoverable technical notification claims. Backup v3 exports portable data, keeps v1/v2 imports compatible, and rejects documents that exceed the 50 MiB or v3 record ceilings. TV Time shares the current 50,000-media, 100,000-season, and 100,000-episode limits. Legacy v1/v2 episode reads retain their 500,000-record ceiling.
+- Current Room v9 stores portable appearance, spoiler, and collection-view settings with the other restorable preferences. Room v8 introduced their one-time DataStore bridge; v9 adds recoverable technical notification claims. Backup v3 exports portable data, keeps v1/v2 imports compatible, and rejects documents that exceed the 50 MiB or v3 record ceilings. Backup export and restore allow 50,000 media records, 100,000 seasons, 500,000 episodes, and 500,000 episode-progress records. TV Time retains its 100,000-episode import limit.
 
 ## History addition in v1.3.0 — in progress
 

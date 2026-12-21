@@ -5,6 +5,9 @@ Date: 2026-09-24
 
 Supersedes the current-format and preference-portability decisions in ADR 0017; prior v1/v2 files remain supported.
 
+The current Backup v3 episode and episode-progress ceilings supersede this ADR's original ceilings.
+See the [Backup v3 contract](../backup-format-v3.md#restore-limits).
+
 ## Context
 
 The backup reader rejects documents larger than 50 MiB and caps media, seasons, and episodes, while the writer could previously return a larger in-memory document. TV Time also accepted episode counts larger than the backup reader. In addition, users' theme, language, spoiler visibility, and six collection display modes were persisted in Preferences DataStore and omitted from backups, despite the product requirement for complete portable preferences. Writing those settings to DataStore during restore would sit outside the existing Room transaction and could leave a partially restored state.

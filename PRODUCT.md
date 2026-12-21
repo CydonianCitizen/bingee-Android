@@ -40,8 +40,14 @@ The owner subsequently reopened v1.3.0 for M6–M8. M6 Episode Details/date edit
 within its documented scope, using the parent Details state and existing timestamp with Room 9
 and Backup v3 unchanged. M7 UI refinements are verified in their documented scope: Home footer,
 aligned dashboard title, short Search title, centred Search buttons, a History Collection tile and
-four initial ranked genres with expansion. The renewed global audit remains M8; manual
-TalkBack for the new page/layout is not implied by the earlier accepted checks.
+four initial ranked genres with expansion. The final global Ponytail audit and cleanup are complete
+in `9fa684b`. The full Android suite passes 445 EN cases, plus 56 focused IT cases. The owner
+confirms the requested manual TalkBack flows in Italian, including Episode/Movie editors and
+text size 100→150→100%. M8 and the extended source scope are closed within the
+[2026-10-27 M8 checkpoint](BINGEE_DEVELOPMENT_ROADMAP_AND_CHECKLIST.md#m8-verification-checkpoint--2026-10-27);
+the manual result certifies the exercised flows on HONOR/API 33, not global v1.3.4 hardening
+or the signed release artifact. Details refinements, the local
+80–150% text-size slider and silent automatic GitHub update checks also belong to this extension.
 
 ## Brand Commitments
 

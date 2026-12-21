@@ -26,22 +26,43 @@ Historical baseline before this roadmap started:
 
 > Baseline correction (2026-10-04): pre-flight found Room 9 / Backup 3 already present at HEAD `837647f44a83ad9f9eab229877e71c925fb86de8`. The owner authorized continuing after the discrepancy was reported. Modification #1 preserves these existing persistence versions; no schema, migration or backup-format change is made.
 
+## Pre-release Preparation — v1.4.0-rc.1 (versionCode 13) — 2026-12-21
+
+- Versione pre-release impostata a `1.4.0-rc.1` / `versionCode 13` (successiva ai tag pubblicati fino a `bingee-v1.2.5` e ai checkpoint precedenti `v1.3.0`/`v1.3.1`).
+- Room baseline confermata a `v1` (`app/schemas/.../1.json`, `identityHash` `2279549c968be5879003afca7d418800`) con `DatabaseCompatibilityCheck` per database legacy incompatibili.
+- Backup portabile `v4` documentato (`docs/backup-format-v4.md`), validato e coperto da test JVM e strumentali.
+- Suite strumentale ARM64/API 33 conclusa con `520/520` test passati; separazione tra benchmark e test funzionali configurata in `app/build.gradle.kts` e nei workflow GitHub Actions.
+- **Obbligo di migrazione utente**: vedere [CHANGELOG.md](CHANGELOG.md) per la procedura obbligatoria di esportazione dati prima della disinstallazione della vecchia versione e ripristino dopo installazione pulita.
+
+## NO-GO Blockers Verification Checkpoint — 2026-12-21
+
+I tre blocker del NO-GO sono stati risolti e verificati senza skip, retry automatici, attese arbitrarie o asserzioni indebolite (nessuna modifica all'app principale, nessun commit/push):
+
+1. **`ProfileScreenTest`**: corretto `dashboardWatchTimeHandlesZeroUnavailablePartialAndComplete` eseguendo `performScrollToKey("statistics")` sulla `LazyColumn` prima delle asserzioni sulle card statistiche, mantenendo tutte le verifiche funzionali e di localizzazione.
+2. **Worker e widget con database incompatibile (v9/v12)**: aggiunto `IncompatibleDatabaseWorkerAndWidgetTest` (`app/src/androidTest/java/com/cydoniancitizen/bingee/data/library/local/IncompatibleDatabaseWorkerAndWidgetTest.kt`) che verifica su DB SQLite reali v9 e v12 che `DatabaseCompatibilityCheck`, `ContinueWatchingWidget`/`Receiver` e `UpNextWidget`/`Receiver` non vadano in crash, non accedano in modo incompatibile a Room/Hilt e preservino integralmente il file e i dati (`sentinel`).
+3. **Suite completa isolata e gate host**:
+   - Test mirati isolati (`-PisolatedTest=true`): **15/15** passati su `CMA-LX1 - 13` (0 skipped, 0 failed).
+   - Gate host completo (`spotlessCheck :app:lintDebug :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest`): **BUILD SUCCESSFUL**.
+   - Suite strumentale funzionale completa isolata (`:app:connectedDebugAndroidTest -PisolatedTest=true`): **520/520** passati su `CMA-LX1 - 13` (0 skipped, 0 failed).
+
 ## Current v1.3.0 extension — 2026-10-22
 
 After the closure recorded below, the owner requested an additional v1.3.0 planning batch:
 Episode Details/date editing and focused Home/Your bingee/Search refinements. **The extended
-milestone is open.** The initial request authorized documentation only; the owner subsequently
+milestone is verified and closed within the agreed scope on 2026-10-27.** The initial request authorized documentation only; the owner subsequently
 authorized M6 and M7, now verified in their documented scopes, followed by the verified Movie/Series
 Details refinements and device-local Settings text-size slider. These changes are committed in
-`ae735f0` and `a5271bd`. M8 remains open for the fresh final whole-project Ponytail audit covering
-over-engineering and dead code and renewed release gates.
+`ae735f0` and `a5271bd`. The final whole-project Ponytail audit and authorized cleanup are
+complete in `9fa684b`; renewed M8 verification and owner-led TalkBack are complete. The
+[2026-10-27 checkpoint](#m8-verification-checkpoint--2026-10-27) supersedes earlier pending-gate statements.
 The earlier audit and test results remain evidence for their original snapshot, not for this extension.
 See [the added scope and acceptance criteria](#12-additional-episode-and-ui-milestones--2026-10-22)
 and M6–M8 in the [implementation plan](docs/superpowers/plans/2026-10-19-v1.3.0-details.md).
 The heatmap is an estimate/proposal only, pending the owner's choice. Version 1.3.0/code 11 and
 later milestone assignments remain unchanged. Room 9 and Backup v3 are preserved; the completed
-scoped checks do not certify M8. Release documentation and the existing signed APK are prepared
-as recorded below; preparation does not close the extended milestone.
+scoped checks retain their original scope; the M8 record above certifies renewed closure.
+The signed APK recorded below predates the automatic-update addition and cleanup; release
+artifact preparation remains separate from this source-verification closure.
 
 ### Release preparation — 2026-10-24
 
@@ -57,6 +78,17 @@ The [release title, notes and verification record](docs/release-notes-1.3.0.md) 
 checks from the historical unsigned artifact below. Latest source verification is 541 JVM tests,
 Spotless, lint (0 errors/55 existing warnings), debug/AndroidTest builds and the focused native
 checks recorded in section 12. M8 remains open; no publication, tag, push or new commit is performed.
+
+### Signed artifact preparation — 2026-10-28
+
+The owner supplies a newly built/signed `app/release/app-release.apk` and requests release
+title/notes, SHA256 and a Desktop copy. Read-only checks verify package `com.cydoniancitizen.bingee`,
+version 1.3.0/code 11, minimum SDK 33, target SDK 36 and APK Signature Scheme v2 with the same
+certificate as the older artifact. Size is 6,439,258 bytes. The identical copy is
+`C:\Users\thoma\Desktop\bingee-v1.3.0.apk`; the current checksum is in the
+[release notes](docs/release-notes-1.3.0.md#apk-checksum). The 2026-10-24 digest above is historical.
+No rebuild, re-signing, installation, exact signed-APK runtime smoke, publication or new commit
+is performed in this preparation task. M8 source-scope closure remains unchanged.
 
 ## v1.3.0 closure record — 2026-10-22
 
@@ -202,7 +234,7 @@ Pre-existing low-priority debt must not automatically expand the current scope.
 | **v1.2.4** | **8** | Technical / test / release polish | Remove small current technical risks without changing product architecture |
 | **v1.2.5** | **9** | Dead-code cleanup + targeted performance improvements + documentation sync | Lean, resource-efficient baseline before the large UI cycle |
 | **v1.2.6** | **10 (planned)** | Audit and targeted maintenance | Audit current code, address proven dead code/over-engineering and study future optimization tradeoffs |
-| **v1.3.0** | **11** | Major UI/UX #1 | M6/M7, Details refinements and text size verified; release documentation/signed APK recorded, fresh M8 global audit open |
+| **v1.3.0** | **11** | Major UI/UX #1 | Extended M6–M8 scope verified and closed 2026-10-27; final signed artifact preparation remains separate |
 | **v1.3.1** | **12 (planned)** | Major UI/UX #2 | Reorganize Home around current personal activity |
 | **v1.3.2** | **13 (planned)** | Major UI/UX #3 | Make Collection a coherent personal-management surface |
 | **v1.3.3** | **14 (planned)** | Major UI/UX #4 | Unify Bingee's cross-screen UI language and interaction hierarchy |
@@ -1191,15 +1223,62 @@ TalkBack/configuration-recreation certification or signed-release/R8 proof. No c
 
 ### M8 — Verification, final global audit and renewed closure
 
-- [ ] After authorized implementation, run the relevant regression/Room/UI checks and host
+- [x] After authorized implementation, run the relevant regression/Room/UI checks and host
   formatting, JVM, lint and debug gates; refresh the Android/R8 evidence required by the roadmap.
-- [ ] Run a fresh final whole-project Ponytail audit after M6/M7, the authorized Details/font-size refinements and automatic update notice (and the heatmap only if selected),
+- [x] Run a fresh final whole-project Ponytail audit after M6/M7, the authorized Details/font-size refinements and automatic update notice (and the heatmap only if selected),
   explicitly examining over-engineering, dead code, duplicate UI/routes/resources and data/date
   regressions. Classify findings against scope; fix only demonstrated issues and preserve justified
   complexity and previously accepted deferrals. Temporary reports belong under ignored `.audit/`.
-- [ ] Align canonical docs and record actual PASS/FAIL/NOT RUN results and retained limits before
+- [x] Align canonical docs and record actual PASS/FAIL/NOT RUN results and retained limits before
   closing the extended v1.3.0. Physical-tablet verification remains excluded by the owner.
   No commit, push, signing or publication without an explicit request.
+
+### M8 verification checkpoint — 2026-10-27
+
+The owner authorizes finishing M8 verification and documentation before preparing the release.
+The final whole-project Ponytail audit covers the M6/M7, Details/text-size and automatic-update
+extensions. Its four findings are resolved by authorized commit `9fa684b`: unused favorite and
+bulk-Series write paths, unused Library query options, and duplicated backup export orchestration.
+The cleanup removes 227 production lines net; canonical ordering, automatic progress reconciliation,
+transactional restore, concurrency checks and supported backup versions are retained. No new
+demonstrated production blocker is identified; previously accepted performance/cache deferrals remain.
+
+Host gates **PASS**: Spotless, 546 JVM tests across 86 suites (zero failures/errors/skips), lint
+(zero errors, 29 warnings), debug, AndroidTest and unsigned release builds. JVM/lint/R8 tasks
+reuse matching-source outputs from the preceding verified cleanup; R8 was actually executed there.
+The JVM count is one lower than the automatic-update checkpoint because an obsolete query-options
+test was removed. Room 9, Backup v3, dependencies and version 1.3.0/code 11 are unchanged.
+
+Android gates **PASS** on HONOR CMA-LX1 / Android 13 (API 33), 360 dp/system font 1.0:
+the full suite passes all 445 cases in EN; 56 focused cases also pass in IT, including Episode
+Details, Home, Your bingee, Search, Settings/text size, update popup and native accessibility.
+These are 501 successful executions across 445 distinct cases, without failures or skips in the
+final runs. The first full attempt had four native-tree timeouts while Android's USB-mode dialog
+covered the app. After the owner dismissed it, the entire unchanged suite passed on rerun;
+no tests were disabled or weakened. Tests run through `am instrument` against isolated package
+`com.cydoniancitizen.bingee.m8verification20261027`; personal app/data are preserved. Temporary
+fixtures/build overrides stay in ignored `.audit/m8-final-20261027/`, outside these suite counts.
+At the automatic-gate checkpoint, the original package inventory, size/density, system font,
+night mode and seven accessibility settings match the baseline. Only the synthetic “bingee M8 test”
+app is intentionally retained for the owner's manual checks; its temporary test runner is removed.
+Standard debug/AndroidTest build outputs are restored to the original application IDs.
+
+Owner-led manual TalkBack **PASS**, confirmed by the owner on 2026-10-27 on the synthetic
+“bingee M8 test” app, HONOR/API 33, Italian/dark UI, 360 dp/system font 1.0. The owner reports
+successful reading/focus and navigation through Home, Search and Your bingee, History and genre
+expansion, Episode Details/date-editor cancellation and watched/unwatched actions, Movie
+buttons/date/rating editors, and Settings text-size adjustment 100→150→100%. No unreachable
+controls or blocked focus are reported. This is owner-reported manual evidence for the exercised
+flows, not an automated speech/gesture result or global v1.3.4 accessibility certification.
+After the owner's confirmation, a read-only device comparison again finds the original packages,
+size/density, system font, night mode and seven accessibility settings unchanged. The synthetic
+test app remains available; the personal package and data were never replaced.
+
+**M6–M8 and the extended v1.3.0 scope are verified and closed within these documented limits.**
+Canonical documentation is aligned; previous dated pending statements retain their historical scope.
+Physical-tablet testing remains excluded. The historical signed APK predates the
+automatic-update addition and cleanup; rebuilding/signing and exact signed-artifact smoke belong
+to the owner's subsequent release preparation. No signing, publication, commit or push in this task.
 
 ---
 
@@ -2529,3 +2608,18 @@ The v1.3.4 cycle is complete only when:
 - [ ] canonical documentation matches the real codebase;
 - [ ] generated audit reports remain outside canonical documentation;
 - [ ] full verification is green.
+
+---
+
+# F. Pre-release checkpoint — Room v1 baseline & GitHub Actions CI (2026-12-21)
+
+- **Room v1 baseline**: `BingeeDatabase` consolidato da versione `12` a `1` senza fallback distruttivi automatici. Rimosse migration storiche (`BingeeDatabaseMigrations.kt`), schemi obsoleti `2.json`–`12.json` e `BingeeDatabaseMigrationTest.kt`; rigenerato `1.json` strutturalmente identico a `12.json` (`identityHash`, 18 tabelle, `setupQueries`). Aggiunto `BingeeDatabaseBaselineTest` (6 test, incluso rifiuto esplicito di DB legacy v12).
+- **Watch Time parziale**: helper condiviso `formatViewingDuration(totalMinutes, isIncomplete, labels, unavailableLabel)` con nota localizzata IT/EN (`"Durata parziale"` / `"Partial duration"`). `"Non disponibile"` riservato al caso in cui esistono contenuti guardati ma zero durata nota; zero mostrato senza contenuti guardati.
+- **GitHub Actions CI (`.github/workflows/android-ci.yml`)**:
+  - Trigger: `push` su `main`, `pull_request` e `workflow_dispatch`; `concurrency` per branch (cancellazione automatica solo sulle PR).
+  - Build unica di `spotlessCheck`, `:app:testDebugUnitTest` (esclusa `BackupBenchmarkCategory`, verifica `tests > 0`), `:app:lintDebug`, `:app:assembleDebug`, `:app:assembleDebugAndroidTest`, `:app:assembleRelease` + verifica schema `app/schemas/` e upload APK condivisi.
+  - Tre job emulatore paralleli su API 33 (`disable-animations: true`, verifica esplicita dell'exit code e marker `OK ([1-9][0-9]* tests?)` di `am instrument`, fallimento su zero test): `data-instrumented`, `ui-details-instrumented`, `ui-flows-instrumented` (con `OfflineLaunchTest` in airplane mode).
+  - Copertura completa verificata: **66/66** classi funzionali `androidTest` eseguite nella CI ordinaria senza esclusioni o duplicazioni; **1/1** benchmark (`BackupV4EndToEndBenchmarkTest`, annotazione dedicata `@BackupBenchmark`) separato.
+- **Benchmark manuali (`.github/workflows/benchmarks.yml`)**: solo `workflow_dispatch` (nessuno schedule, nessuna firma APK né `release.yml`), esegue esclusivamente `BackupV4ScaleBenchmarkTest` (`-PincludeBenchmarks=true` con filtro `includeCategories` e guardia sulle suite XML eseguite, `tests > 0`) e `BackupV4EndToEndBenchmarkTest` (`@BackupBenchmark`, guardia `OK ([1-9][0-9]* tests?)`).
+- **Validazione workflow pre-push**: `actionlint` v1.7.12 eseguito su entrambi i file con **0 errori** (`shellcheck`/`pyflakes` non installati localmente). Verificati `spotlessCheck`, `:app:testDebugUnitTest` e `:app:assembleDebugAndroidTest`.
+- **Android Auto Backup / device transfer (HONOR API 33)**: il ripristino del backup JSON v4 su Room v1 è riuscito; in precedenza il crash `migration 9 → 1` dopo disinstallazione era causato da `android:allowBackup="true"` senza esclusione del dominio `database` in `backup_rules.xml` e `data_extraction_rules.xml`. Aggiunto `<exclude domain="database" path="." />` in `backup_rules.xml` e in entrambe le sezioni (`cloud-backup` e `device-transfer`) di `data_extraction_rules.xml`, preservando Room v1, backup JSON v4 e nessun fallback/cancellazione automatica. Aggiunto controllo read-only all'avvio (`DatabaseCompatibilityCheck`) con schermata informativa IT/EN (`IncompatibleDatabaseScreen`) in caso di database locale incompatibile o illeggibile, saltando `startupWorkCoordinator.reconcile()` e `widgetUpdater.keepWidgetsCurrent()`. Estesa la guardia anche agli altri entry point (`CalendarRefreshWorker`, `MetadataBackfillWorker`, `NotificationEvaluationWorker`, `ContinueWatchingWidget`, `UpNextWidget` e relativi receiver). Aggiunti test JVM (`DatabaseCompatibilityCheckTest`, 5/5), test UI (`IncompatibleDatabaseScreenTest`, **3/3 PASS**) e opzione `-PisolatedTest=true` in `app/build.gradle.kts` (`applicationIdSuffix = ".verify"`); le build ordinarie debug/release mantengono `com.cydoniancitizen.bingee`. Corretto arrotondamento sub-pixel in `StatisticsScreenTest.scopeLabelsFitAndSelectionSurvivesNarrowLargeText` (**22/22 PASS**). Su Honor ARM64 API 33 (`com.cydoniancitizen.bingee.verify`, app principale non toccata): `DatabaseCompatibilityGuardInstrumentedTest` **4/4 PASS**; `ProfileScreenTest` **10/11 PASS** (1 fallito: `dashboardWatchTimeHandlesZeroUnavailablePartialAndComplete`, le metriche `Watch time` / `0m` sono fuori viewport nella `LazyColumn` prima dello scroll); ultima suite funzionale completa **505/507 PASS**. Gate host verificati: `spotlessCheck`, `:app:testDebugUnitTest`, `:app:lintDebug`, `:app:assembleDebug` e `:app:assembleRelease` (`BUILD SUCCESSFUL in 3m 53s`). **Verdetto finale: NO-GO** (resta da sistemare lo scroll in `ProfileScreenTest`, completare la riesecuzione verde della suite funzionale e la verifica runtime dedicata di worker/widget con DB v9/v12).

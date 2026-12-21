@@ -15,7 +15,9 @@ Room, preferences or backups. Opening the release page in a browser requires tap
 
 bingee supports a user-supplied TMDB API Read Access Token. After TMDB validates it, bingee encrypts it locally with Android Keystore-backed key material and stores the ciphertext in Android's no-backup directory. The raw token is sent only to TMDB in the HTTPS Authorization header when an authenticated TMDB request is required.
 
-The token is not stored in ordinary preferences, Room, navigation arguments, saved instance state, logs, screenshots, previews, or test fixtures. It is excluded from Android cloud backup, device transfer, and bingee JSON data exports. Removing it deletes the encrypted file and the dedicated Keystore key. Temporary network or TMDB service failures do not erase an existing token.
+The token is not stored in ordinary preferences, Room, navigation arguments, saved instance state, logs, previews, or test fixtures. It is excluded from Android cloud backup, device transfer, and bingee JSON data exports. Removing it deletes the encrypted file and the dedicated Keystore key. Temporary network or TMDB service failures do not erase an existing token.
+
+The TMDB editor uses Android's secure window protection for system screenshots and screen sharing while it is open, including when the token is masked. The token is masked again when the screen enters the background.
 
 ## Home screen widgets
 

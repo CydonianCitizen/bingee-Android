@@ -18,13 +18,18 @@ android {
         applicationId = "com.cydoniancitizen.bingee"
         minSdk = 33
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.3.1"
+        versionCode = 13
+        versionName = "1.4.0-rc.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
+        debug {
+            if (project.findProperty("isolatedTest")?.toString()?.toBoolean() == true) {
+                applicationIdSuffix = ".verify"
+            }
+        }
         release {
             optimization {
                 enable = true
@@ -38,6 +43,18 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+    testOptions {
+        unitTests.all {
+            val includeBenchmarks = project.findProperty("includeBenchmarks")?.toString()?.toBoolean() == true
+            it.useJUnit {
+                if (includeBenchmarks) {
+                    includeCategories("com.cydoniancitizen.bingee.data.importexport.BackupBenchmarkCategory")
+                } else {
+                    excludeCategories("com.cydoniancitizen.bingee.data.importexport.BackupBenchmarkCategory")
+                }
+            }
+        }
     }
 }
 
@@ -80,9 +97,8 @@ dependencies {
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.room.testing)
-    androidTestImplementation(libs.androidx.work.testing)
     // Pins the kotlinx-serialization runtime that Room's MigrationTestHelper needs to read the
-    // exported schema JSON; without it the migration tests fail with AbstractMethodError.
+    // exported baseline schema JSON; without it schema validation tests fail with AbstractMethodError.
     debugImplementation(libs.kotlinx.serialization.json)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)

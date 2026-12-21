@@ -37,7 +37,7 @@ Duplicate identities inside one file are rejected. This includes media reference
 
 Restore has one MVP mode: `REPLACE_PORTABLE_DATA`. It validates the whole file, presents a preview, then performs one Room transaction. Failure before commit leaves existing portable data unchanged. Restore regenerates local Room IDs, rebuilds release events, clears technical calendar/delivery state, and does not refresh remotely or post notifications.
 
-Legacy v1 input limits: 50 MiB input; 50,000 media; 100,000 seasons; 500,000 episodes; bounded metadata strings and URLs. The v1 reader retains this episode ceiling for backward compatibility. Current v3 exports use the lower 100,000-episode ceiling shared with v3 import and TV Time. No archives, paths, ZIP, encryption, merge, or partial-record import.
+Legacy v1 input limits: 50 MiB input; 50,000 media; 100,000 seasons; 500,000 episodes; bounded metadata strings and URLs. V3 export and restore use the same episode and episode-progress ceilings as the v1 reader. No archives, paths, ZIP, encryption, merge, or partial-record import.
 
 ## Privacy
 
