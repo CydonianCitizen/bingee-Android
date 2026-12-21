@@ -153,14 +153,19 @@ class CredentialFlowsTest {
     fun onboardingOffersSuccessAndOfflineContinuation() {
         val configured = AtomicBoolean(false)
         val offline = AtomicBoolean(false)
+        var showConfigured by mutableStateOf(true)
         composeRule.setContent {
             BingeeTheme {
                 OnboardingScreen(
                     state =
-                    OnboardingUiState(
-                        credentialStatus = TmdbCredentialStatus.Valid,
-                        configured = true
-                    ),
+                    if (showConfigured) {
+                        OnboardingUiState(
+                            credentialStatus = TmdbCredentialStatus.Valid,
+                            configured = true
+                        )
+                    } else {
+                        OnboardingUiState()
+                    },
                     onInputChanged = {},
                     onSubmit = {},
                     onRetry = {},
@@ -173,6 +178,7 @@ class CredentialFlowsTest {
         composeRule.onNodeWithText(
             context.getString(R.string.onboarding_continue_configured)
         ).performScrollTo().performClick()
+        composeRule.runOnIdle { showConfigured = false }
         composeRule.onNodeWithText(
             context.getString(R.string.onboarding_continue_offline)
         ).performScrollTo().performClick()

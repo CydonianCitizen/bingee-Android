@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -100,7 +101,7 @@ internal fun TvTimeImportContent(
     onSkipSeason: (String, Int) -> Unit = { _, _ -> }
 ) {
     Column(
-        modifier = modifier.fillMaxSize().padding(BingeeDimensions.screenPadding),
+        modifier = modifier.fillMaxSize().imePadding().padding(BingeeDimensions.screenPadding),
         verticalArrangement = Arrangement.spacedBy(BingeeDimensions.contentSpacing)
     ) {
         Row(modifier = Modifier.fillMaxWidth()) {
@@ -173,7 +174,11 @@ private fun ProgressMessage(message: Int) {
 @Composable
 private fun SourceSummary(state: TvTimeImportUiState, onStart: () -> Unit, onCancel: () -> Unit) {
     val summary = state.summary ?: return
-    Text(stringResource(R.string.tvtime_import_source_summary), style = MaterialTheme.typography.titleLarge)
+    Text(
+        stringResource(R.string.tvtime_import_source_summary),
+        modifier = Modifier.semantics { heading() },
+        style = MaterialTheme.typography.titleLarge
+    )
     Text(
         stringResource(
             R.string.tvtime_import_summary_counts,
@@ -228,8 +233,17 @@ private fun ReviewContent(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(BingeeDimensions.elementSpacing)
     ) {
-        Text(stringResource(R.string.tvtime_import_review_title), style = MaterialTheme.typography.titleLarge)
+        Text(
+            stringResource(R.string.tvtime_import_review_title),
+            modifier = Modifier.semantics { heading() },
+            style = MaterialTheme.typography.titleLarge
+        )
         when (state.failure) {
+            TvTimeImportUiFailure.PREVIEW_STORAGE -> Text(
+                stringResource(R.string.error_local_storage),
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+            )
             TvTimeImportUiFailure.MISSING_CREDENTIAL -> Text(
                 stringResource(R.string.tvtime_import_missing_credential),
                 color = MaterialTheme.colorScheme.error
@@ -389,8 +403,9 @@ private fun MediaReviewCard(
                 style = MaterialTheme.typography.bodySmall
             )
         }
+        val unknownYear = stringResource(R.string.tvtime_import_unknown_year)
         review.effectiveCandidate()?.let { candidate ->
-            Text(stringResource(R.string.tvtime_import_candidate, candidate.title, candidate.year ?: "?"))
+            Text(stringResource(R.string.tvtime_import_candidate, candidate.title, candidate.year ?: unknownYear))
         }
         review.alternatives.forEach { candidate ->
             TextButton(onClick = { onSelect(review.source.recordId, candidate) }) {
@@ -398,14 +413,20 @@ private fun MediaReviewCard(
                     stringResource(
                         R.string.tvtime_import_candidate_action,
                         candidate.title,
-                        candidate.year ?: "?"
+                        candidate.year ?: unknownYear
                     )
                 )
             }
         }
         manualCandidates.forEach { candidate ->
             TextButton(onClick = { onSelect(review.source.recordId, candidate) }) {
-                Text(stringResource(R.string.tvtime_import_candidate_action, candidate.title, candidate.year ?: "?"))
+                Text(
+                    stringResource(
+                        R.string.tvtime_import_candidate_action,
+                        candidate.title,
+                        candidate.year ?: unknownYear
+                    )
+                )
             }
         }
         if (manualSearchFailed) {
@@ -513,7 +534,11 @@ private fun EpisodeReviewCard(
 @Composable
 private fun PreviewContent(state: TvTimeImportUiState, onConfirm: () -> Unit, onCancel: () -> Unit) {
     val preview = state.preview ?: return
-    Text(stringResource(R.string.tvtime_import_preview_title), style = MaterialTheme.typography.titleLarge)
+    Text(
+        stringResource(R.string.tvtime_import_preview_title),
+        modifier = Modifier.semantics { heading() },
+        style = MaterialTheme.typography.titleLarge
+    )
     Text(
         stringResource(
             R.string.tvtime_import_preview_counts,

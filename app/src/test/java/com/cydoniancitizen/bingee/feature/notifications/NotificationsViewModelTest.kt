@@ -307,6 +307,39 @@ class NotificationsViewModelTest {
         assertEquals(1, content.groups.flatMap { it.items }.size)
     }
 
+    @Test
+    fun roomEmissionAfterRefreshFailurePreservesRefreshError() = runTest {
+        val series = createLibraryEntry("101", MediaType.SERIES)
+        fakeLibraryRepository.setEntries(listOf(series))
+        fakeCalendarRepository.setEvents(listOf(createEvent("101", MediaType.SERIES, today)))
+        fakeRefreshCoordinator.summaryToReturn = CalendarRefreshSummary(
+            CalendarRefreshOutcome.COMPLETE_FAILURE,
+            0,
+            1,
+            0,
+            0,
+            AppError.NetworkUnavailable
+        )
+
+        val viewModel = createViewModel()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        viewModel.refresh()
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(NotificationRefreshState.Failed, viewModel.uiState.value.refreshState)
+        assertEquals(AppError.NetworkUnavailable, viewModel.uiState.value.error)
+
+        val updatedEvent = createEvent("101", MediaType.SERIES, today.plusDays(1))
+        fakeCalendarRepository.setEvents(listOf(updatedEvent))
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertEquals(NotificationRefreshState.Failed, state.refreshState)
+        assertEquals(AppError.NetworkUnavailable, state.error)
+        val content = state.contentState as NotificationsContentState.Content
+        assertEquals(listOf(updatedEvent), content.groups.flatMap { it.items })
+    }
+
     private fun createViewModel() = NotificationsViewModel(
         calendarRepository = fakeCalendarRepository,
         libraryRepository = fakeLibraryRepository,

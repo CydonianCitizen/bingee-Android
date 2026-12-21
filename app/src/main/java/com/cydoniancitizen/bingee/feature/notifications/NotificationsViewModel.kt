@@ -112,15 +112,16 @@ internal class NotificationsViewModel @Inject constructor(
                         is AppResult.Success -> {
                             cachedContentState = result.value
                             _uiState.update { state ->
+                                val keepRefreshFailure = state.refreshState == NotificationRefreshState.Failed
                                 state.copy(
                                     contentState = result.value,
                                     today = today,
-                                    refreshState = if (state.error != null) {
-                                        NotificationRefreshState.Idle
-                                    } else {
-                                        state.refreshState
+                                    refreshState = when {
+                                        keepRefreshFailure -> state.refreshState
+                                        state.error != null -> NotificationRefreshState.Idle
+                                        else -> state.refreshState
                                     },
-                                    error = null
+                                    error = if (keepRefreshFailure) state.error else null
                                 )
                             }
                         }
@@ -143,7 +144,12 @@ internal class NotificationsViewModel @Inject constructor(
 
     fun refresh() {
         if (refreshJob?.isActive == true) return
-        _uiState.update { it.copy(refreshState = NotificationRefreshState.Refreshing) }
+        _uiState.update { it.copy(refreshState = NotificationRefreshState.Refreshing, error = null) }
+        if (notificationObservationJob?.isActive != true ||
+            _uiState.value.contentState is NotificationsContentState.Error
+        ) {
+            observeNotificationCenter()
+        }
         refreshJob = viewModelScope.launch {
             try {
                 val summary = refreshCoordinator.refresh()
@@ -160,11 +166,8 @@ internal class NotificationsViewModel @Inject constructor(
                             error = error
                         )
                     } else {
-                        state.copy(refreshState = NotificationRefreshState.Idle)
+                        state.copy(refreshState = NotificationRefreshState.Idle, error = null)
                     }
-                }
-                if (summary.outcome != CalendarRefreshOutcome.COMPLETE_FAILURE) {
-                    observeNotificationCenter()
                 }
             } finally {
                 refreshJob = null

@@ -16,10 +16,12 @@ import com.cydoniancitizen.bingee.core.model.PersonalViewingEntry
 import com.cydoniancitizen.bingee.core.model.SeriesProgress
 import com.cydoniancitizen.bingee.core.model.distinctByCanonicalIdentity
 import com.cydoniancitizen.bingee.core.model.isSeriesComplete
+import com.cydoniancitizen.bingee.core.model.resolveSeriesMetadataState
 import com.cydoniancitizen.bingee.core.model.sortLibraryEntries
 import com.cydoniancitizen.bingee.core.model.tmdbIdOrNull
 import com.cydoniancitizen.bingee.core.result.AppError
 import com.cydoniancitizen.bingee.core.result.AppResult
+import com.cydoniancitizen.bingee.data.asPersistenceResult
 import com.cydoniancitizen.bingee.data.importexport.RestoreGeneration
 import com.cydoniancitizen.bingee.data.library.local.BingeeDatabase
 import com.cydoniancitizen.bingee.data.library.local.LibraryDao
@@ -27,6 +29,7 @@ import com.cydoniancitizen.bingee.data.library.local.MediaEntity
 import com.cydoniancitizen.bingee.data.library.local.ProgressWriteOutcome
 import com.cydoniancitizen.bingee.data.library.local.RatingDao
 import com.cydoniancitizen.bingee.data.library.local.WatchProgressDao
+import com.cydoniancitizen.bingee.data.persistenceRead
 import com.cydoniancitizen.bingee.data.toPersistenceError
 import com.cydoniancitizen.bingee.di.DefaultDispatcher
 import com.cydoniancitizen.bingee.domain.calendar.CalendarDateSource
@@ -46,7 +49,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
@@ -124,7 +126,10 @@ internal class DefaultLibraryRepository @Inject constructor(
             }
             .shareIn(
                 scope = progressScope,
-                started = SharingStarted.WhileSubscribed(stopTimeoutMillis = PROGRESS_STOP_TIMEOUT_MILLIS),
+                started = SharingStarted.WhileSubscribed(
+                    stopTimeoutMillis = PROGRESS_STOP_TIMEOUT_MILLIS,
+                    replayExpirationMillis = 0
+                ),
                 replay = 1
             )
 
@@ -222,53 +227,64 @@ internal class DefaultLibraryRepository @Inject constructor(
     override fun observeContinueWatching(): Flow<AppResult<List<ContinueWatchingItem>>> = continueWatching
 
     override suspend fun add(result: MediaSearchResult): AppResult<LibraryEntry> {
-        val prepared =
-            try {
-                if (result.externalRef.tmdbIdOrNull() == null) {
-                    return AppResult.Failure(result.externalRef.invalidRuntimeTmdbError())
+        return restoreGeneration.personalWrite {
+            val prepared =
+                try {
+                    if (result.externalRef.tmdbIdOrNull() == null) {
+                        return AppResult.Failure(result.externalRef.invalidRuntimeTmdbError())
+                    }
+                    val now = clock.instant()
+                    PreparedLibraryAdd(
+                        ref = result.externalRef.normalized(),
+                        media = result.toMediaEntity(now),
+                        addedAt = now
+                    )
+                } catch (_: IllegalArgumentException) {
+                    return AppResult.Failure(AppError.InvalidInput)
                 }
-                val now = clock.instant()
-                PreparedLibraryAdd(
-                    ref = result.externalRef.normalized(),
-                    media = result.toMediaEntity(now),
-                    addedAt = now
+            persistenceRead {
+                val row = libraryDao.addToLibrary(
+                    prepared.media,
+                    prepared.ref.source,
+                    prepared.ref.externalId,
+                    prepared.addedAt
                 )
-            } catch (_: IllegalArgumentException) {
-                return AppResult.Failure(AppError.InvalidInput)
+                restoreGeneration.recordPersonalMutation()
+                row.toDomain(preferredRef = prepared.ref)
             }
-        return persistenceRead {
-            val row = libraryDao.addToLibrary(
-                prepared.media,
-                prepared.ref.source,
-                prepared.ref.externalId,
-                prepared.addedAt
-            )
-            row.toDomain(preferredRef = prepared.ref)
         }
     }
 
     override suspend fun add(ref: ExternalMediaRef, mediaType: MediaType): AppResult<LibraryEntry> =
         ref.withValidTmdbId { externalId ->
-            val now = clock.instant()
-            try {
-                val existingItem = libraryDao.addExistingToLibrary(ref.source, mediaType, externalId, now)
-                if (existingItem != null) {
-                    AppResult.Success(existingItem.toDomain(preferredRef = ExternalMediaRef(ref.source, externalId)))
-                } else {
-                    AppResult.Failure(AppError.MissingData)
+            restoreGeneration.personalWrite {
+                val now = clock.instant()
+                try {
+                    val existingItem = libraryDao.addExistingToLibrary(ref.source, mediaType, externalId, now)
+                    if (existingItem != null) {
+                        restoreGeneration.recordPersonalMutation()
+                        AppResult.Success(
+                            existingItem.toDomain(preferredRef = ExternalMediaRef(ref.source, externalId))
+                        )
+                    } else {
+                        AppResult.Failure(AppError.MissingData)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (throwable: Exception) {
+                    AppResult.Failure(throwable.toPersistenceError())
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (throwable: Exception) {
-                AppResult.Failure(throwable.toPersistenceError())
             }
         }
 
     override suspend fun remove(ref: ExternalMediaRef, mediaType: MediaType): AppResult<Unit> =
         withNormalizedExternalId(ref) { externalId ->
-            persistenceRead {
-                libraryDao.removeMembership(ref.source, mediaType, externalId)
-                Unit
+            restoreGeneration.personalWrite {
+                persistenceRead {
+                    libraryDao.removeMembership(ref.source, mediaType, externalId)
+                    restoreGeneration.recordPersonalMutation()
+                    Unit
+                }
             }
         }
 
@@ -277,16 +293,19 @@ internal class DefaultLibraryRepository @Inject constructor(
         mediaType: MediaType,
         isFavorite: Boolean
     ): AppResult<Unit> = withNormalizedExternalId(ref) { externalId ->
-        persistenceRead {
-            val updated = libraryDao.updateFavoriteState(
-                ref.source,
-                mediaType,
-                externalId,
-                isFavorite,
-                clock.instant()
-            )
-            if (updated == 0) {
-                throw IllegalStateException("Media entity not found for favorite state update")
+        restoreGeneration.personalWrite {
+            persistenceRead {
+                val updated = libraryDao.updateFavoriteState(
+                    ref.source,
+                    mediaType,
+                    externalId,
+                    isFavorite,
+                    clock.instant()
+                )
+                if (updated == 0) {
+                    throw IllegalStateException("Media entity not found for favorite state update")
+                }
+                restoreGeneration.recordPersonalMutation()
             }
         }
     }
@@ -296,36 +315,49 @@ internal class DefaultLibraryRepository @Inject constructor(
         mediaType: MediaType,
         watchedDate: LocalDate?
     ): AppResult<Unit> = withNormalizedExternalId(ref) { externalId ->
-        when (
-            val result = persistenceRead {
-                watchProgressDao.setMediaWatchedDate(
-                    source = ref.source,
-                    mediaType = mediaType,
-                    externalId = externalId,
-                    watchedDate = watchedDate,
-                    now = clock.instant()
-                )
-            }
-        ) {
-            is AppResult.Failure -> result
-            is AppResult.Success -> when (result.value) {
-                ProgressWriteOutcome.SUCCESS -> AppResult.Success(Unit)
-                ProgressWriteOutcome.NOT_FOUND -> AppResult.Failure(AppError.CorruptedData)
-                else -> AppResult.Failure(AppError.InvalidInput)
+        restoreGeneration.personalWrite {
+            when (
+                val result = persistenceRead {
+                    watchProgressDao.setMediaWatchedDate(
+                        source = ref.source,
+                        mediaType = mediaType,
+                        externalId = externalId,
+                        watchedDate = watchedDate,
+                        now = clock.instant(),
+                        today = dateSource.currentDate()
+                    )
+                }
+            ) {
+                is AppResult.Failure -> result
+                is AppResult.Success -> when (result.value) {
+                    ProgressWriteOutcome.SUCCESS -> {
+                        restoreGeneration.recordPersonalMutation()
+                        AppResult.Success(Unit)
+                    }
+                    ProgressWriteOutcome.NOT_FOUND -> AppResult.Failure(AppError.CorruptedData)
+                    else -> AppResult.Failure(AppError.InvalidInput)
+                }
             }
         }
     }
 
     override suspend fun setSeriesAbandoned(ref: ExternalMediaRef, isAbandoned: Boolean): AppResult<Unit> =
         withNormalizedExternalId(ref) { externalId ->
-            persistenceRead {
-                when (libraryDao.setSeriesAbandoned(ref.source, externalId, isAbandoned)) {
-                    ProgressWriteOutcome.SUCCESS -> Unit
-                    ProgressWriteOutcome.NOT_FOUND -> throw IllegalStateException("Media entity not found")
-                    ProgressWriteOutcome.NOT_IN_LIBRARY -> throw IllegalArgumentException("Series is not in library")
-                    ProgressWriteOutcome.MEDIA_TYPE_MISMATCH -> throw IllegalArgumentException("Series required")
-                    ProgressWriteOutcome.NOT_TRACKABLE,
-                    ProgressWriteOutcome.INCOMPLETE -> throw IllegalStateException("Invalid series state")
+            restoreGeneration.personalWrite {
+                persistenceRead {
+                    when (libraryDao.setSeriesAbandoned(ref.source, externalId, isAbandoned)) {
+                        ProgressWriteOutcome.SUCCESS, ProgressWriteOutcome.UNCHANGED -> {
+                            restoreGeneration.recordPersonalMutation()
+                            Unit
+                        }
+                        ProgressWriteOutcome.NOT_FOUND -> throw IllegalStateException("Media entity not found")
+                        ProgressWriteOutcome.NOT_IN_LIBRARY -> throw IllegalArgumentException(
+                            "Series is not in library"
+                        )
+                        ProgressWriteOutcome.MEDIA_TYPE_MISMATCH -> throw IllegalArgumentException("Series required")
+                        ProgressWriteOutcome.NOT_TRACKABLE,
+                        ProgressWriteOutcome.INCOMPLETE -> throw IllegalStateException("Invalid series state")
+                    }
                 }
             }
         }
@@ -344,7 +376,8 @@ private fun LibraryDao.ContinueWatchingRow.toDomain() = ContinueWatchingItem(
         trackableEpisodes = trackableEpisodes,
         completedSeasons = completedSeasons,
         trackableSeasons = trackableSeasons,
-        isComplete = isSeriesComplete(watchedEpisodes, trackableEpisodes, hasSufficientCoverage)
+        isComplete = isSeriesComplete(watchedEpisodes, trackableEpisodes, hasSufficientCoverage),
+        metadataState = resolveSeriesMetadataState(hasProviderMetadata, hasSufficientCoverage)
     ),
     nextEpisode = if (nextSeasonNumber != null && nextEpisodeNumber != null) {
         EpisodePosition(nextSeasonNumber, nextEpisodeNumber)
@@ -372,22 +405,6 @@ private fun ExternalMediaRef.normalized(): ExternalMediaRef =
 
 private fun ExternalMediaRef.normalizedExternalId(): String =
     externalId.trim().also { require(it.isNotEmpty()) { "External media ID must not be blank" } }
-
-private fun <T, R> Flow<T>.asPersistenceResult(transform: (T) -> R): Flow<AppResult<R>> =
-    // Shared progress failures are values: a failed projection must not close its consumer before recovery.
-    map { value -> persistenceRead { transform(value) } }
-        .catch { throwable ->
-            if (throwable is CancellationException) throw throwable
-            emit(AppResult.Failure(throwable.toPersistenceError()))
-        }
-
-private suspend fun <T> persistenceRead(block: suspend () -> T): AppResult<T> = try {
-    AppResult.Success(block())
-} catch (cancelled: CancellationException) {
-    throw cancelled
-} catch (throwable: Exception) {
-    AppResult.Failure(throwable.toPersistenceError())
-}
 
 private suspend fun <T> ExternalMediaRef.withValidTmdbId(block: suspend (String) -> AppResult<T>): AppResult<T> =
     if (tmdbIdOrNull() == null) {

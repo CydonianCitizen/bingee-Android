@@ -387,17 +387,45 @@ class HomeViewModelTest {
         runCurrent()
 
         assertEquals(listOf(nextEpisodeRef), progress.watched)
+        val marked = viewModel.uiState.value.snackbar as HomeSnackbar.EpisodeMarked
         assertEquals(
-            HomeSnackbar.EpisodeMarked("Series", EpisodePosition(2, 5), nextEpisodeRef),
+            HomeSnackbar.EpisodeMarked("Series", EpisodePosition(2, 5), nextEpisodeRef, progress.tokens.single()),
             viewModel.uiState.value.snackbar
         )
         assertTrue(viewModel.uiState.value.markingEpisodes.isEmpty())
 
-        viewModel.undoMarkedEpisode()
+        viewModel.undoMarkedEpisode(marked)
+        viewModel.undoMarkedEpisode(marked)
         runCurrent()
 
         assertEquals(listOf(nextEpisodeRef), progress.unwatched)
         assertEquals(null, viewModel.uiState.value.snackbar)
+    }
+
+    @Test
+    fun ignoredInsertOffersNoUndoAndStaleSnackbarCannotUndoANewerWrite() = runTest(mainDispatcherRule.dispatcher) {
+        val progress = FakeWatchProgressRepository(inserted = false)
+        val home = viewModel(
+            FakeCalendarRepository(emptyList()),
+            FakeCoordinator(success()),
+            watchProgressRepository = progress
+        )
+        home.markNextEpisodeWatched(continueItem())
+        runCurrent()
+        assertEquals(null, home.uiState.value.snackbar)
+
+        progress.inserted = true
+        home.markNextEpisodeWatched(continueItem())
+        runCurrent()
+        val first = home.uiState.value.snackbar as HomeSnackbar.EpisodeMarked
+        home.markNextEpisodeWatched(continueItem())
+        runCurrent()
+        val second = home.uiState.value.snackbar as HomeSnackbar.EpisodeMarked
+        home.undoMarkedEpisode(first)
+        home.dismissSnackbar(first)
+        runCurrent()
+        assertEquals(second, home.uiState.value.snackbar)
+        assertTrue(progress.unwatched.isEmpty())
     }
 
     @Test
@@ -411,8 +439,6 @@ class HomeViewModelTest {
         runCurrent()
 
         viewModel.markNextEpisodeWatched(continueItem())
-        runCurrent()
-        viewModel.undoMarkedEpisode()
         runCurrent()
 
         assertEquals(
@@ -618,7 +644,8 @@ class HomeViewModelTest {
 
     private class FakeWatchProgressRepository(
         private val result: AppResult<Unit> = AppResult.Success(Unit),
-        private val gate: CompletableDeferred<Unit>? = null
+        private val gate: CompletableDeferred<Unit>? = null,
+        var inserted: Boolean = true
     ) : WatchProgressRepository {
         override suspend fun setEpisodeWatchedDate(
             episodeRef: ExternalMediaRef,
@@ -631,16 +658,23 @@ class HomeViewModelTest {
         override fun observeMovie(reference: ExternalMediaRef): Flow<AppResult<MovieWatchState>> =
             MutableStateFlow(AppResult.Success(MovieWatchState.Unwatched))
 
-        override suspend fun markEpisodeWatched(episodeRef: ExternalMediaRef): AppResult<Unit> {
+        val tokens = mutableListOf<String>()
+
+        override suspend fun markEpisodeWatched(episodeRef: ExternalMediaRef, undoToken: String?): AppResult<Boolean> {
+            tokens += requireNotNull(undoToken)
             watched += episodeRef
             gate?.await()
-            return result
+            return if (result is AppResult.Failure) result else AppResult.Success(inserted)
         }
 
-        override suspend fun markEpisodeUnwatched(episodeRef: ExternalMediaRef): AppResult<Unit> {
+        override suspend fun undoEpisodeWatch(episodeRef: ExternalMediaRef, token: String): AppResult<Boolean> {
+            assertEquals(tokens.last(), token)
             unwatched += episodeRef
-            return result
+            return AppResult.Success(true)
         }
+
+        override suspend fun markEpisodeUnwatched(episodeRef: ExternalMediaRef): AppResult<Unit> =
+            error("Home must undo only its own insert")
 
         override suspend fun markPreviousEpisodesWatched(episodeRef: ExternalMediaRef) = result
         override suspend fun markSeasonWatched(seasonRef: ExternalMediaRef) = result

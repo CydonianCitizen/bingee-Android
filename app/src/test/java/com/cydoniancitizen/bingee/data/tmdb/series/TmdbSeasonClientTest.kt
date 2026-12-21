@@ -64,15 +64,15 @@ class TmdbSeasonClientTest {
     fun emptySeasonAndSafeHttpFailuresMapWithoutDtoLeakage() = runTest {
         server.enqueue(MockResponse().setResponseCode(200).setBody(EMPTY_BODY))
         server.enqueue(MockResponse().setResponseCode(401).setBody("{}"))
-        server.enqueue(MockResponse().setResponseCode(429).setBody("{}"))
         server.enqueue(MockResponse().setResponseCode(503).setBody("{}"))
         server.enqueue(MockResponse().setResponseCode(200).setBody("not-json"))
+        server.enqueue(MockResponse().setResponseCode(429).setBody("{}"))
 
         assertEquals(0, (client.load(tmdb("1"), 1) as AppResult.Success).value.episodes.size)
         assertEquals(AppResult.Failure(AppError.Unauthorized), client.load(tmdb("1"), 1))
-        assertEquals(AppResult.Failure(AppError.RateLimited), client.load(tmdb("1"), 1))
         assertEquals(AppResult.Failure(AppError.RemoteServiceFailure), client.load(tmdb("1"), 1))
         assertEquals(AppResult.Failure(AppError.InvalidRemoteResponse), client.load(tmdb("1"), 1))
+        assertEquals(AppResult.Failure(AppError.RateLimited), client.load(tmdb("1"), 1))
     }
 
     @Test

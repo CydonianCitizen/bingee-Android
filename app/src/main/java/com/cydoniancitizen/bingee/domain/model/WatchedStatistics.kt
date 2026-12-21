@@ -34,7 +34,7 @@ data class MonthlyViewingStatistics(
     val currentYear: Int = 0,
     val currentMonth: Int = 0,
     val selectedYear: Int = 0,
-    val availableYears: List<Int> = emptyList(),
+    val availableYears: IntRange = IntRange.EMPTY,
     val months: List<MonthlyViewingData> = emptyList()
 )
 
@@ -277,8 +277,8 @@ private fun calculateMonthlyViewing(
             }
         }
     }
-    val availableYears = (firstYear..currentDate.year).toList().asReversed()
-    val year = selectedYear.takeIf { it in firstYear..currentDate.year } ?: currentDate.year
+    val availableYears = firstYear..currentDate.year
+    val year = selectedYear.takeIf { it in availableYears } ?: currentDate.year
     val buckets = if (year == selectedYear) requested else current
     return MonthlyViewingStatistics(
         currentYear = currentDate.year,

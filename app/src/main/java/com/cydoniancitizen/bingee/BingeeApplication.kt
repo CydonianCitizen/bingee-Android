@@ -11,7 +11,10 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.ErrorResult
 import com.cydoniancitizen.bingee.app.StartupWorkCoordinator
 import com.cydoniancitizen.bingee.data.importexport.BackupShareFileStore
+import com.cydoniancitizen.bingee.data.importexport.BackupStagingFileStore
 import com.cydoniancitizen.bingee.data.imports.tvtime.AndroidTvTimeZipGateway
+import com.cydoniancitizen.bingee.data.library.local.DatabaseCompatibilityCheck
+import com.cydoniancitizen.bingee.data.library.local.DatabaseCompatibilityResult
 import com.cydoniancitizen.bingee.data.tmdb.TmdbImageUrlResolver
 import com.cydoniancitizen.bingee.feature.widget.BingeeWidgetUpdater
 import dagger.hilt.android.HiltAndroidApp
@@ -42,6 +45,9 @@ class BingeeApplication :
     internal lateinit var backupShareFileStore: BackupShareFileStore
 
     @Inject
+    internal lateinit var backupStagingFileStore: BackupStagingFileStore
+
+    @Inject
     internal lateinit var tvTimeZipGateway: AndroidTvTimeZipGateway
 
     @Inject
@@ -52,10 +58,20 @@ class BingeeApplication :
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder().setWorkerFactory(workerFactory).build()
 
+    internal var databaseCompatibility: DatabaseCompatibilityResult =
+        DatabaseCompatibilityResult(isCompatible = true)
+        private set
+
     override fun onCreate() {
         super.onCreate()
+        databaseCompatibility = DatabaseCompatibilityCheck.check(this)
+        val startedAt = System.currentTimeMillis()
         applicationScope.launch(Dispatchers.IO) {
-            listOf(backupShareFileStore::cleanupStale, tvTimeZipGateway::cleanupAbandonedCopies).forEach { cleanup ->
+            listOf(
+                backupShareFileStore::cleanupStale,
+                tvTimeZipGateway::cleanupAbandonedCopies,
+                { backupStagingFileStore.cleanupBefore(startedAt) }
+            ).forEach { cleanup ->
                 try {
                     cleanup()
                 } catch (_: Exception) {
@@ -63,8 +79,10 @@ class BingeeApplication :
                 }
             }
         }
-        applicationScope.launch { startupWorkCoordinator.reconcile() }
-        applicationScope.launch { widgetUpdater.keepWidgetsCurrent() }
+        if (databaseCompatibility.isCompatible) {
+            applicationScope.launch { startupWorkCoordinator.reconcile() }
+            applicationScope.launch { widgetUpdater.keepWidgetsCurrent() }
+        }
     }
 
     override fun onTerminate() {

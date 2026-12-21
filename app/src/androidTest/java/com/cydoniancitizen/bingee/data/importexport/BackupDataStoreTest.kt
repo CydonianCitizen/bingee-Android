@@ -195,6 +195,19 @@ class BackupDataStoreTest {
     }
 
     @Test
+    fun ancientPersonalDateSurvivesRestoreAndExport() = runBlocking {
+        val original = portableMovieDocument()
+        val ancient = original.copy(
+            data = original.data.copy(
+                movieProgress = original.data.movieProgress.map { it.copy(watchedDate = LocalDate.MIN) }
+            )
+        )
+        val parsed = BackupJsonCodec.parse(BackupJsonCodec.encode(ancient)) as BackupParseResult.Success
+        store.restore((validate(parsed.document) as BackupValidationResult.Success).plan)
+        assertEquals(LocalDate.MIN, store.readPortableData().movieProgress.single().watchedDate)
+    }
+
+    @Test
     fun restoredLegacyTmdbIdResolvesThroughOfflineDetailsAndKeepsPersonalData() = runBlocking {
         val canonical = portableMovieDocument()
         val payload = JsonParser.parseString(BackupJsonCodec.encode(canonical).toString(Charsets.UTF_8)).asJsonObject
@@ -639,6 +652,55 @@ class BackupDataStoreTest {
     }
 
     @Test
+    fun largeLegacyBackupCanBeReexportedAndRestoredAsV3() = runBlocking {
+        val episodeCount = 100_001
+        val firstEpisodeId = 1_000
+        val watched = listOf(
+            BackupEpisodeProgress(BackupRef(MediaSource.TMDB, "1000"), Instant.parse("2026-07-01T10:00:00Z")),
+            BackupEpisodeProgress(BackupRef(MediaSource.TMDB, "101000"), Instant.parse("2026-07-02T10:00:00.123Z"))
+        )
+        run {
+            val base = plan("2", includeSeries = true, schemaVersion = BACKUP_SCHEMA_VERSION_V2).document
+            val season = base.data.seasons.single().copy(seasonNumber = 1, episodeCount = episodeCount)
+            val episode = base.data.episodes.single()
+            val legacy = base.copy(
+                data = base.data.copy(
+                    seasons = listOf(season),
+                    episodes = List(episodeCount) { index ->
+                        episode.copy(
+                            externalRef = BackupRef(MediaSource.TMDB, (firstEpisodeId + index).toString()),
+                            episodeNumber = index + 1
+                        )
+                    },
+                    episodeProgress = watched
+                )
+            )
+            store.restore((validate(legacy) as BackupValidationResult.Success).plan)
+        }
+
+        run {
+            val bytes = store.createPortableBackup(exportedAt)
+            assertTrue(bytes.size <= MAX_BACKUP_BYTES)
+            val v3 = exportedDocument(bytes)
+            assertEquals(3, v3.schemaVersion)
+            store.restore((validate(v3) as BackupValidationResult.Success).plan)
+        }
+
+        val restored = store.readPortableData()
+        assertEquals(episodeCount, restored.episodes.size)
+        assertTrue(
+            restored.episodes.withIndex().all { (index, episode) ->
+                episode.externalRef.externalId == (firstEpisodeId + index).toString() &&
+                    episode.episodeNumber == index + 1
+            }
+        )
+        assertEquals(
+            watched.associate { it.episodeRef to it.watchedAt },
+            restored.episodeProgress.associate { it.episodeRef to it.watchedAt }
+        )
+    }
+
+    @Test
     fun editedEpisodeDateMovesHistoryAndStatisticsAndSurvivesEveryBackupVersion() = runBlocking {
         val original = roundTripPlan().document
         val data = original.data.copy(
@@ -760,8 +822,9 @@ class BackupDataStoreTest {
                     )
                 )
             )
+            // Phase 3 approved behavior: legacy backups validate preferences but preserve current app settings.
             val restoredExport = exportedDocument(store.createPortableBackup(exportedAt))
-            assertEquals(restoredPreferences, restoredExport.data.preferences)
+            assertEquals(migratedPreferences, restoredExport.data.preferences)
             assertTrue(database.portableSnapshotDao().getPreferences()?.legacySettingsBridgeCompleted == true)
         } finally {
             context.bingeePreferences.edit { values ->

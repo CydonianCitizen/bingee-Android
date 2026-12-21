@@ -1,5 +1,6 @@
 package com.cydoniancitizen.bingee.data.details
 
+import com.cydoniancitizen.bingee.core.model.CacheFreshness
 import com.cydoniancitizen.bingee.core.model.CachedMediaDetails
 import com.cydoniancitizen.bingee.core.model.ExternalMediaRef
 import com.cydoniancitizen.bingee.core.model.Genre
@@ -29,6 +30,7 @@ internal fun MediaDetails.toCacheWrite(fetchedAt: Instant, language: String? = n
             overview = overview.normalizedOptional(),
             posterUrl = posterUrl.normalizedOptional(),
             releaseDate = releaseDate,
+            releaseYear = releaseDate?.year ?: releaseYear,
             createdAt = fetchedAt,
             metadataUpdatedAt = fetchedAt
         ),
@@ -59,13 +61,14 @@ internal fun CachedDetailsRelation.toDomain(
     reference: ExternalMediaRef,
     freshnessPolicy: CacheFreshnessPolicy,
     requestedLanguage: String
-): CachedMediaDetails? {
-    val cached = details ?: return null
+): CachedMediaDetails {
     require(externalRefs.any { it.source == reference.source && it.externalId == reference.externalId }) {
         "Cached details do not own requested external reference"
     }
-    val status = ProductionStatus.entries.firstOrNull { it.name == cached.productionStatus }
+    val cached = details
+    val status = ProductionStatus.entries.firstOrNull { it.name == cached?.productionStatus }
         ?: ProductionStatus.UNKNOWN
+    val runtimeMinutes = if (cached == null) media.runtimeMinutes else cached.runtimeMinutes
     val domain = MediaDetails(
         externalRef = reference,
         mediaType = media.mediaType,
@@ -73,20 +76,23 @@ internal fun CachedDetailsRelation.toDomain(
         originalTitle = media.originalTitle,
         overview = media.overview,
         posterUrl = media.posterUrl,
-        backdropUrl = cached.backdropUrl,
+        backdropUrl = cached?.backdropUrl,
         releaseDate = media.releaseDate,
+        releaseYear = media.releaseDate?.year ?: media.releaseYear,
         productionStatus = status,
-        originalLanguage = cached.originalLanguage,
-        runtime = cached.runtimeMinutes.positiveDuration(),
-        episodeRuntime = cached.episodeRuntimeMinutes.positiveDuration(),
-        numberOfSeasons = cached.numberOfSeasons.nonNegative(),
-        numberOfEpisodes = cached.numberOfEpisodes.nonNegative(),
+        originalLanguage = cached?.originalLanguage,
+        runtime = runtimeMinutes.positiveDuration(),
+        episodeRuntime = cached?.episodeRuntimeMinutes.positiveDuration(),
+        numberOfSeasons = cached?.numberOfSeasons.nonNegative(),
+        numberOfEpisodes = cached?.numberOfEpisodes.nonNegative(),
         genres = cachedGenres()
     )
     return CachedMediaDetails(
         details = domain,
-        fetchedAt = cached.detailsFetchedAt,
-        freshness = freshnessPolicy.classify(cached.detailsFetchedAt, cached.language, requestedLanguage)
+        fetchedAt = cached?.detailsFetchedAt,
+        freshness = cached?.let {
+            freshnessPolicy.classify(it.detailsFetchedAt, it.language, requestedLanguage)
+        } ?: CacheFreshness.STALE
     )
 }
 

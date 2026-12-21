@@ -28,8 +28,22 @@ class DetailsCacheMappersTest {
     private val policy = CacheFreshnessPolicy(Clock.fixed(now, ZoneOffset.UTC))
 
     @Test
-    fun canonicalRowWithoutDetailsIsNoCache() {
-        assertNull(relation(details = null).toDomain(ref, policy, "en-US"))
+    fun canonicalRowWithoutExtendedDetailsKeepsItsPortableMetadata() {
+        val drama = Genre("Drama", MediaSource.TMDB, 18)
+        val cached = relation(
+            details = null,
+            genres = listOf(MediaGenreEntity(1, 0, drama.name, drama.source, drama.genreId)),
+            runtimeMinutes = 95
+        ).toDomain(ref, policy, "en-US")
+
+        assertEquals("Cached", cached.details.title)
+        assertEquals(LocalDate.of(2020, 1, 1), cached.details.releaseDate)
+        assertEquals(Duration.ofMinutes(95), cached.details.runtime)
+        assertEquals(listOf(drama), cached.details.genres)
+        assertEquals(ProductionStatus.UNKNOWN, cached.details.productionStatus)
+        assertEquals(CacheFreshness.STALE, cached.freshness)
+        assertNull(cached.fetchedAt)
+        assertNull(cached.details.backdropUrl)
     }
 
     @Test
@@ -121,7 +135,8 @@ class DetailsCacheMappersTest {
     private fun relation(
         mediaType: MediaType = MediaType.MOVIE,
         details: MediaDetailsEntity?,
-        genres: List<MediaGenreEntity> = emptyList()
+        genres: List<MediaGenreEntity> = emptyList(),
+        runtimeMinutes: Int? = null
     ) = CachedDetailsRelation(
         media = MediaEntity(
             localMediaId = 1,
@@ -132,7 +147,8 @@ class DetailsCacheMappersTest {
             posterUrl = null,
             releaseDate = LocalDate.of(2020, 1, 1),
             createdAt = now,
-            metadataUpdatedAt = now
+            metadataUpdatedAt = now,
+            runtimeMinutes = runtimeMinutes
         ),
         details = details,
         genres = genres,

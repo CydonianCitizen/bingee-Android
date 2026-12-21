@@ -1,6 +1,8 @@
 package com.cydoniancitizen.bingee.data.library.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
+import androidx.room.Embedded
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
@@ -12,6 +14,11 @@ import java.time.Instant
 import kotlinx.coroutines.flow.Flow
 
 internal data class StoredSeasonEpisodes(val season: SeasonEntity, val episodes: List<EpisodeEntity>)
+
+internal data class EpisodeWithMediaIdRow(
+    @Embedded val episode: EpisodeEntity,
+    @ColumnInfo(name = "local_media_id") val localMediaId: Long
+)
 
 @Dao
 internal abstract class SeriesDao {
@@ -105,14 +112,25 @@ internal abstract class SeriesDao {
 
     @Query(
         """
-        SELECT * FROM episodes
-        WHERE source = :source AND external_id IN (:externalIds)
+        SELECT episodes.*, seasons.local_media_id
+        FROM episodes
+        INNER JOIN seasons USING(local_season_id)
+        WHERE episodes.source = :source AND episodes.external_id IN (:externalIds)
         """
     )
-    protected abstract suspend fun getEpisodesByExternalIds(
+    protected abstract suspend fun getEpisodesWithMediaByExternalIds(
         source: MediaSource,
         externalIds: List<String>
-    ): List<EpisodeEntity>
+    ): List<EpisodeWithMediaIdRow>
+
+    @Query("SELECT local_episode_id FROM episode_watch_progress WHERE local_episode_id IN (:localEpisodeIds)")
+    protected abstract suspend fun getWatchedEpisodeIds(localEpisodeIds: List<Long>): List<Long>
+
+    @Query("UPDATE episodes SET episode_number = -local_episode_id WHERE local_episode_id IN (:localEpisodeIds)")
+    protected abstract suspend fun parkEpisodeNumbers(localEpisodeIds: List<Long>)
+
+    @Query("DELETE FROM episodes WHERE local_episode_id IN (:localEpisodeIds)")
+    protected abstract suspend fun deleteEpisodesByIds(localEpisodeIds: List<Long>)
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
     protected abstract suspend fun insertEpisodes(episodes: List<EpisodeEntity>): List<Long>
@@ -124,7 +142,7 @@ internal abstract class SeriesDao {
         """
         UPDATE seasons
         SET episodes_fetched_at = :fetchedAt, episodes_language = :language,
-            is_known_empty = (episode_count = 0 AND NOT EXISTS (
+            is_known_empty = (external_id IS NOT NULL AND episode_count = 0 AND NOT EXISTS (
                 SELECT 1 FROM episodes WHERE episodes.local_season_id = :localSeasonId
             ))
         WHERE local_season_id = :localSeasonId
@@ -155,89 +173,121 @@ internal abstract class SeriesDao {
         val media = checkNotNull(getMedia(source, seriesExternalId)) { "Series metadata is missing" }
         check(media.mediaType == MediaType.SERIES) { "Episode metadata requires a TV series" }
         val storedSeason = upsertSeason(media.localMediaId, season)
+
+        val normalizedByRef = linkedMapOf<String, EpisodeEntity>()
+        val incomingByNumber = hashMapOf<Int, String>()
         episodes.forEach { candidate ->
             check(candidate.source == storedSeason.source) { "Episode provider differs from season provider" }
-        }
-
-        val storedEpisodes = getEpisodesForSeason(storedSeason.localSeasonId)
-        val referencedEpisodes = episodes
-            .map { it.externalId }
-            .distinct()
-            .takeIf { it.isNotEmpty() }
-            ?.let { getEpisodesByExternalIds(storedSeason.source, it) }
-            .orEmpty()
-        val statesById = mutableMapOf<Long, EpisodeState>()
-        (storedEpisodes + referencedEpisodes).forEach { episode ->
-            statesById.getOrPut(episode.localEpisodeId) { EpisodeState(episode) }
-        }
-        val byRef = statesById.values.associateBy { it.episode.externalId }.toMutableMap()
-        val byNumber = storedEpisodes
-            .map { statesById.getValue(it.localEpisodeId) }
-            .associateBy { it.episode.episodeNumber }
-            .toMutableMap()
-        val candidateStates = linkedSetOf<EpisodeState>()
-        val newStates = linkedSetOf<EpisodeState>()
-        val updatesById = linkedMapOf<Long, EpisodeEntity>()
-
-        episodes.forEach { candidate ->
-            val byRefState = byRef[candidate.externalId]
-            val byNumberState = byNumber[candidate.episodeNumber]
-            check(byRefState == null || byRefState.episode.localSeasonId == storedSeason.localSeasonId) {
-                "Episode provider identity belongs to another season"
+            val existingSameRef = normalizedByRef[candidate.externalId]
+            if (existingSameRef != null) {
+                check(existingSameRef.episodeNumber == candidate.episodeNumber) {
+                    "Episode identity conflicts with its season number"
+                }
             }
-            check(byRefState == null || byNumberState == null || sameEpisode(byRefState, byNumberState)) {
+            val existingSameNumber = incomingByNumber[candidate.episodeNumber]
+            if (existingSameNumber != null) {
+                check(existingSameNumber == candidate.externalId) {
+                    "Episode identity conflicts with its season number"
+                }
+            }
+            normalizedByRef[candidate.externalId] = candidate
+            incomingByNumber[candidate.episodeNumber] = candidate.externalId
+        }
+        val incoming = normalizedByRef.values.toList()
+
+        val storedInSeason = getEpisodesForSeason(storedSeason.localSeasonId)
+        val referencedRows = incoming
+            .map { it.externalId }
+            .chunked(SQLITE_BIND_CHUNK_SIZE)
+            .flatMap { chunk -> getEpisodesWithMediaByExternalIds(storedSeason.source, chunk) }
+        referencedRows.forEach { row ->
+            check(row.localMediaId == media.localMediaId) {
+                "Episode provider identity belongs to another series"
+            }
+        }
+
+        // Reconcile strictly by verified provider identity (source, external_id) within the same series.
+        // Never reassign an existing watched episode's external_id based solely on episode_number.
+        val existingByRef = linkedMapOf<String, EpisodeEntity>()
+        storedInSeason.forEach { existingByRef[it.externalId] = it }
+        referencedRows.forEach { existingByRef[it.episode.externalId] = it.episode }
+
+        val collidingUnmatched = storedInSeason.filter { occupant ->
+            occupant.externalId !in normalizedByRef && occupant.episodeNumber in incomingByNumber
+        }
+        if (collidingUnmatched.isNotEmpty()) {
+            val watchedColliding = collidingUnmatched
+                .map { it.localEpisodeId }
+                .chunked(SQLITE_BIND_CHUNK_SIZE)
+                .flatMap { chunk -> getWatchedEpisodeIds(chunk) }
+            check(watchedColliding.isEmpty()) {
                 "Episode identity conflicts with its season number"
             }
-            val state = byRefState ?: byNumberState ?: EpisodeState(
-                candidate.copy(localSeasonId = storedSeason.localSeasonId),
-                localEpisodeId = null
-            )
-            candidateStates += state
-            val previous = state.episode
-            if (byRef[previous.externalId] === state) byRef.remove(previous.externalId)
-            if (byNumber[previous.episodeNumber] === state) byNumber.remove(previous.episodeNumber)
-            state.episode = candidate.copy(
-                localEpisodeId = state.localEpisodeId ?: 0,
-                localSeasonId = storedSeason.localSeasonId
-            )
-            if (state.localEpisodeId == null) {
-                newStates += state
-            } else {
-                updatesById[checkNotNull(state.localEpisodeId)] = state.episode
-            }
-            byRef[candidate.externalId] = state
-            byNumber[candidate.episodeNumber] = state
+            // Safe to drop stale unwatched cache rows occupying a target number; no personal progress exists.
+            collidingUnmatched
+                .map { it.localEpisodeId }
+                .chunked(SQLITE_BIND_CHUNK_SIZE)
+                .forEach { chunk -> deleteEpisodesByIds(chunk) }
         }
 
-        if (updatesById.isNotEmpty()) updateEpisodes(updatesById.values.toList())
-        if (newStates.isNotEmpty()) {
-            val ids = insertEpisodes(newStates.map { it.episode })
-            newStates.forEachIndexed { index, state ->
-                state.localEpisodeId = ids[index]
-                state.episode = state.episode.copy(localEpisodeId = ids[index])
+        val updates = mutableListOf<EpisodeEntity>()
+        val inserts = mutableListOf<EpisodeEntity>()
+        val idsToPark = mutableListOf<Long>()
+        incoming.forEach { candidate ->
+            val existing = existingByRef[candidate.externalId]
+            if (existing == null) {
+                inserts += candidate.copy(localEpisodeId = 0, localSeasonId = storedSeason.localSeasonId)
+            } else {
+                val target = candidate.copy(
+                    localEpisodeId = existing.localEpisodeId,
+                    localSeasonId = storedSeason.localSeasonId,
+                    title = candidate.title ?: existing.title
+                )
+                if (existing.localSeasonId == storedSeason.localSeasonId &&
+                    existing.episodeNumber != candidate.episodeNumber
+                ) {
+                    idsToPark += existing.localEpisodeId
+                }
+                updates += target
             }
         }
+
+        // Park renumbered rows to unique negative numbers before applying target numbers to avoid UNIQUE swaps.
+        idsToPark.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { chunk -> parkEpisodeNumbers(chunk) }
+        if (updates.isNotEmpty()) updateEpisodes(updates)
+
+        val insertedByRef = hashMapOf<String, EpisodeEntity>()
+        if (inserts.isNotEmpty()) {
+            val ids = insertEpisodes(inserts)
+            inserts.forEachIndexed { index, entity ->
+                val persisted = entity.copy(localEpisodeId = ids[index])
+                insertedByRef[persisted.externalId] = persisted
+            }
+        }
+        val updatedByRef = updates.associateBy { it.externalId }
+        val resultEpisodes = incoming.map { candidate ->
+            updatedByRef[candidate.externalId] ?: checkNotNull(insertedByRef[candidate.externalId])
+        }
+
         updateEpisodesFetchedAt(storedSeason.localSeasonId, fetchedAt, language)
+        val remainingCount = storedInSeason.count { it.externalId !in normalizedByRef } - collidingUnmatched.size
         return StoredSeasonEpisodes(
             season = storedSeason.copy(
                 episodesFetchedAt = fetchedAt,
                 episodesLanguage = language,
-                isKnownEmpty = storedSeason.episodeCount == 0 && storedEpisodes.isEmpty() && episodes.isEmpty()
+                isKnownEmpty = storedSeason.externalId != null &&
+                    storedSeason.episodeCount == 0 &&
+                    remainingCount <= 0 &&
+                    incoming.isEmpty()
             ),
-            episodes = candidateStates.map { it.episode }
+            episodes = resultEpisodes
         )
     }
 
-    private class EpisodeState(var episode: EpisodeEntity, var localEpisodeId: Long? = episode.localEpisodeId)
-
-    private fun sameEpisode(first: EpisodeState, second: EpisodeState): Boolean = first === second || (
-        first.localEpisodeId != null &&
-            first.localEpisodeId == second.localEpisodeId
-        )
-
     private suspend fun upsertSeason(localMediaId: Long, candidate: SeasonEntity): SeasonEntity {
-        check(candidate.externalId.isNotBlank())
-        val byRef = getSeason(candidate.source, candidate.externalId)
+        val byRef = candidate.externalId?.let { externalId ->
+            getSeason(candidate.source, externalId)
+        }
         val byNumber = getSeasonByNumber(localMediaId, candidate.seasonNumber)
         check(byRef == null || byRef.localMediaId == localMediaId) {
             "Season provider identity belongs to another series"
@@ -250,16 +300,22 @@ internal abstract class SeriesDao {
             val id = insertSeason(candidate.copy(localSeasonId = 0, localMediaId = localMediaId))
             candidate.copy(localSeasonId = id, localMediaId = localMediaId)
         } else {
+            val resolvedExternalId = candidate.externalId ?: existing.externalId
             val updated = candidate.copy(
                 localSeasonId = existing.localSeasonId,
                 localMediaId = localMediaId,
+                externalId = resolvedExternalId,
                 episodesFetchedAt = candidate.episodesFetchedAt ?: existing.episodesFetchedAt,
                 episodesLanguage = candidate.episodesLanguage ?: existing.episodesLanguage,
                 isKnownEmpty = existing.isKnownEmpty && candidate.episodeCount == 0 &&
-                    candidate.externalId == existing.externalId
+                    resolvedExternalId != null && resolvedExternalId == existing.externalId
             )
             updateSeason(updated)
             updated
         }
+    }
+
+    private companion object {
+        const val SQLITE_BIND_CHUNK_SIZE = 500
     }
 }

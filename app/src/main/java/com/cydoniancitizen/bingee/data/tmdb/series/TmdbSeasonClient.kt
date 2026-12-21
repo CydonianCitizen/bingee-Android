@@ -1,12 +1,13 @@
 package com.cydoniancitizen.bingee.data.tmdb.series
 
 import com.cydoniancitizen.bingee.core.model.ExternalMediaRef
-import com.cydoniancitizen.bingee.core.model.MediaSearchQuery
 import com.cydoniancitizen.bingee.core.model.MediaSource
 import com.cydoniancitizen.bingee.core.result.AppError
 import com.cydoniancitizen.bingee.core.result.AppResult
 import com.cydoniancitizen.bingee.data.credential.TmdbCredentialStore
+import com.cydoniancitizen.bingee.data.tmdb.TmdbRateLimitTracker
 import com.cydoniancitizen.bingee.data.tmdb.executeTmdbRequest
+import java.time.Clock
 import javax.inject.Inject
 
 internal interface TmdbSeasonRemoteDataSource {
@@ -16,7 +17,8 @@ internal interface TmdbSeasonRemoteDataSource {
 internal class TmdbSeasonClient @Inject constructor(
     private val credentialStore: TmdbCredentialStore,
     private val service: TmdbSeasonService,
-    private val appearancePreferences: com.cydoniancitizen.bingee.data.settings.AppearancePreferences
+    private val appearancePreferences: com.cydoniancitizen.bingee.data.settings.AppearancePreferences,
+    private val rateLimitTracker: TmdbRateLimitTracker = TmdbRateLimitTracker(Clock.systemUTC())
 ) : TmdbSeasonRemoteDataSource {
     override suspend fun load(tmdbId: Long, seasonNumber: Int): AppResult<TmdbSeasonPayload> {
         if (seasonNumber < 0) return AppResult.Failure(AppError.InvalidInput)
@@ -35,6 +37,7 @@ internal class TmdbSeasonClient @Inject constructor(
                     language = language
                 )
             },
+            rateLimitTracker = rateLimitTracker,
             transform = {
                 requireNotNull(
                     TmdbSeasonDetailsMapper.map(

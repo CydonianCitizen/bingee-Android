@@ -26,10 +26,15 @@ internal data class BackupPreview(
     val watchedEpisodeCount: Int,
     val ratingCount: Int,
     val currentLibraryCount: Int,
-    val notificationLeadDays: Int,
-    val notifyMovieReleases: Boolean,
-    val notifySeasonPremieres: Boolean,
-    val notifyEpisodeAirings: Boolean
+    val notificationLeadDays: Int = 1,
+    val notifyMovieReleases: Boolean = true,
+    val notifySeasonPremieres: Boolean = true,
+    val notifyEpisodeAirings: Boolean = true,
+    val favoriteCount: Int = 0,
+    val completedSeriesCount: Int = 0,
+    val abandonedSeriesCount: Int = 0,
+    val sourceSha256: String = "",
+    val sourceByteCount: Long = 0L
 )
 
 internal object BackupValidator {
@@ -54,16 +59,11 @@ internal object BackupValidator {
             document.schemaVersion in BACKUP_SCHEMA_VERSION_V1..BACKUP_SCHEMA_VERSION,
             BackupFailureKind.UNSUPPORTED_VERSION
         )
-        val maxEpisodeRecords = if (document.schemaVersion >= BACKUP_SCHEMA_VERSION) {
-            BackupLimits.MAX_EPISODES
-        } else {
-            BackupLimits.MAX_LEGACY_EPISODES
-        }
         val inputData = document.data
         require(inputData.media.size <= BackupLimits.MAX_MEDIA, BackupFailureKind.TOO_LARGE)
         require(inputData.seasons.size <= BackupLimits.MAX_SEASONS, BackupFailureKind.TOO_LARGE)
-        require(inputData.episodes.size <= maxEpisodeRecords, BackupFailureKind.TOO_LARGE)
-        require(inputData.episodeProgress.size <= maxEpisodeRecords, BackupFailureKind.TOO_LARGE)
+        require(inputData.episodes.size <= BackupLimits.MAX_EPISODES, BackupFailureKind.TOO_LARGE)
+        require(inputData.episodeProgress.size <= BackupLimits.MAX_EPISODES, BackupFailureKind.TOO_LARGE)
 
         val normalizedDocument = document.withCanonicalTmdbRefs()
         val data = normalizedDocument.data
@@ -234,7 +234,12 @@ internal object BackupValidator {
         BackupValidationResult.Failure(BackupValidationFailure(BackupFailureKind.VALIDATION))
     }
 
-    fun preview(plan: ValidatedBackupPlan, currentLibraryCount: Int): BackupPreview {
+    fun preview(
+        plan: ValidatedBackupPlan,
+        currentLibraryCount: Int,
+        sourceSha256: String = "",
+        sourceByteCount: Long = 0L
+    ): BackupPreview {
         val data = plan.document.data
         return BackupPreview(
             schemaVersion = plan.document.schemaVersion,
@@ -250,7 +255,12 @@ internal object BackupValidator {
             notificationLeadDays = data.preferences.notificationLeadDays,
             notifyMovieReleases = data.preferences.notifyMovieReleases,
             notifySeasonPremieres = data.preferences.notifySeasonPremieres,
-            notifyEpisodeAirings = data.preferences.notifyEpisodeAirings
+            notifyEpisodeAirings = data.preferences.notifyEpisodeAirings,
+            favoriteCount = data.media.count { it.isFavorite },
+            completedSeriesCount = data.seriesProgress.size,
+            abandonedSeriesCount = data.abandonedSeries.size,
+            sourceSha256 = sourceSha256,
+            sourceByteCount = sourceByteCount
         )
     }
 

@@ -141,4 +141,170 @@ class DataBackupSettingsScreenTest {
             composeRule.onNodeWithText(expectedText).assertIsDisplayed()
         }
     }
+
+    @Test
+    fun v4RestorePreviewShowsAllPersonalCountsSettingsPreservationAndMetadataNotice() {
+        val v4Preview = BackupPreview(
+            schemaVersion = 4,
+            exportedAt = "2026-08-04T10:00:00Z",
+            mediaCount = 12,
+            movieCount = 7,
+            seriesCount = 5,
+            libraryCount = 9,
+            watchedMovieCount = 4,
+            watchedEpisodeCount = 85,
+            ratingCount = 6,
+            currentLibraryCount = 3,
+            favoriteCount = 5,
+            completedSeriesCount = 2,
+            abandonedSeriesCount = 1
+        )
+        composeRule.setContent {
+            BingeeTheme {
+                DataBackupSettingsContent(
+                    backupState = BackupUiState(
+                        operation = BackupOperation.PREVIEW_READY,
+                        preview = v4Preview
+                    ),
+                    onSaveBackup = {},
+                    onShareBackup = {},
+                    onRestoreBackup = {},
+                    onConfirmRestore = {},
+                    onCancelRestore = {},
+                    onDismissBackupFeedback = {},
+                    onOpenTvTimeImport = {},
+                    onBack = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(
+            context.getString(R.string.backup_preview_exported_at, "2026-08-04T10:00:00Z")
+        ).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(
+            context.getString(R.string.backup_preview_personal_vs_library, 12, 9)
+        ).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(
+            context.getString(R.string.backup_preview_extended_counts, 5, 2, 1)
+        ).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(
+            context.getString(R.string.backup_preserved_warning)
+        ).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(
+            context.getString(R.string.backup_v4_metadata_notice)
+        ).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun backupStatesDistinguishAcquiringValidatingApplyingAndCancelled() {
+        val operationState = mutableStateOf(BackupOperation.ACQUIRING)
+        composeRule.setContent {
+            BingeeTheme {
+                DataBackupSettingsContent(
+                    backupState = BackupUiState(operation = operationState.value),
+                    onSaveBackup = {},
+                    onShareBackup = {},
+                    onRestoreBackup = {},
+                    onConfirmRestore = {},
+                    onCancelRestore = {},
+                    onDismissBackupFeedback = {},
+                    onOpenTvTimeImport = {},
+                    onBack = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(context.getString(R.string.backup_status_acquiring))
+            .performScrollTo().assertIsDisplayed()
+
+        composeRule.runOnIdle { operationState.value = BackupOperation.VALIDATING }
+        composeRule.onNodeWithText(context.getString(R.string.backup_status_validating))
+            .performScrollTo().assertIsDisplayed()
+
+        composeRule.runOnIdle { operationState.value = BackupOperation.RESTORING }
+        composeRule.onNodeWithText(context.getString(R.string.backup_status_restoring))
+            .performScrollTo().assertIsDisplayed()
+
+        composeRule.runOnIdle { operationState.value = BackupOperation.CANCELLED }
+        composeRule.onNodeWithText(context.getString(R.string.backup_cancelled))
+            .performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun v4PostRestoreNoticeAndDiscreetReconstructionIndicatorHandleActiveOfflineCredentialAndUnavailableStates() {
+        val uiState = mutableStateOf(
+            BackupUiState(
+                operation = BackupOperation.SUCCESS,
+                restoredWithBackgroundSync = true,
+                reconstruction = MetadataReconstructionUiState(
+                    pendingTitleCount = 5,
+                    unavailableTitleCount = 0,
+                    pauseReason = null
+                )
+            )
+        )
+
+        composeRule.setContent {
+            BingeeTheme {
+                DataBackupSettingsContent(
+                    backupState = uiState.value,
+                    onSaveBackup = {},
+                    onShareBackup = {},
+                    onRestoreBackup = {},
+                    onConfirmRestore = {},
+                    onCancelRestore = {},
+                    onDismissBackupFeedback = {},
+                    onOpenTvTimeImport = {},
+                    onBack = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(context.getString(R.string.backup_restore_v4_success))
+            .performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(
+            context.resources.getQuantityString(R.plurals.backup_reconstruction_active, 5, 5)
+        ).performScrollTo().assertIsDisplayed()
+
+        // Offline state
+        composeRule.runOnIdle {
+            uiState.value = uiState.value.copy(
+                reconstruction = MetadataReconstructionUiState(
+                    pendingTitleCount = 3,
+                    pauseReason = MetadataReconstructionPauseReason.OFFLINE
+                )
+            )
+        }
+        composeRule.onNodeWithText(
+            context.resources.getQuantityString(R.plurals.backup_reconstruction_paused_offline, 3, 3)
+        ).performScrollTo().assertIsDisplayed()
+
+        // Credential missing/invalid state
+        composeRule.runOnIdle {
+            uiState.value = uiState.value.copy(
+                reconstruction = MetadataReconstructionUiState(
+                    pendingTitleCount = 1,
+                    pauseReason = MetadataReconstructionPauseReason.CREDENTIAL_REQUIRED
+                )
+            )
+        }
+        composeRule.onNodeWithText(
+            context.resources.getQuantityString(R.plurals.backup_reconstruction_paused_credential, 1, 1)
+        ).performScrollTo().assertIsDisplayed()
+
+        // Unavailable titles preserved state
+        composeRule.runOnIdle {
+            uiState.value = uiState.value.copy(
+                operation = BackupOperation.IDLE,
+                restoredWithBackgroundSync = false,
+                reconstruction = MetadataReconstructionUiState(
+                    pendingTitleCount = 0,
+                    unavailableTitleCount = 2
+                )
+            )
+        }
+        composeRule.onNodeWithText(
+            context.resources.getQuantityString(R.plurals.backup_reconstruction_unavailable, 2, 2)
+        ).performScrollTo().assertIsDisplayed()
+    }
 }

@@ -6,6 +6,7 @@ import com.cydoniancitizen.bingee.core.model.MediaType
 import com.cydoniancitizen.bingee.core.model.PersonalRating
 import com.cydoniancitizen.bingee.core.result.AppError
 import com.cydoniancitizen.bingee.core.result.AppResult
+import com.cydoniancitizen.bingee.data.importexport.RestoreGeneration
 import com.cydoniancitizen.bingee.data.library.local.MediaRatingEntity
 import com.cydoniancitizen.bingee.data.library.local.RatingDao
 import com.cydoniancitizen.bingee.data.library.local.RatingWriteOutcome
@@ -20,8 +21,11 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
 @Singleton
-internal class DefaultRatingRepository @Inject constructor(private val ratingDao: RatingDao, private val clock: Clock) :
-    RatingRepository {
+internal class DefaultRatingRepository @Inject constructor(
+    private val ratingDao: RatingDao,
+    private val clock: Clock,
+    private val restoreGeneration: RestoreGeneration = RestoreGeneration()
+) : RatingRepository {
     override fun observeRating(reference: ExternalMediaRef, mediaType: MediaType): Flow<AppResult<PersonalRating?>> {
         val externalId = reference.externalId.trim()
         if (externalId.isEmpty()) return flowOf(AppResult.Failure(AppError.InvalidInput))
@@ -50,18 +54,23 @@ internal class DefaultRatingRepository @Inject constructor(private val ratingDao
         reference: ExternalMediaRef,
         block: suspend (String) -> RatingWriteOutcome
     ): AppResult<Unit> {
-        val externalId = reference.externalId.trim()
-        if (externalId.isEmpty()) return AppResult.Failure(AppError.InvalidInput)
-        return try {
-            when (block(externalId)) {
-                RatingWriteOutcome.SUCCESS,
-                RatingWriteOutcome.UNCHANGED -> AppResult.Success(Unit)
-                RatingWriteOutcome.NOT_FOUND -> AppResult.Failure(AppError.MissingData)
+        return restoreGeneration.personalWrite {
+            val externalId = reference.externalId.trim()
+            if (externalId.isEmpty()) return AppResult.Failure(AppError.InvalidInput)
+            try {
+                when (block(externalId)) {
+                    RatingWriteOutcome.SUCCESS,
+                    RatingWriteOutcome.UNCHANGED -> {
+                        restoreGeneration.recordPersonalMutation()
+                        AppResult.Success(Unit)
+                    }
+                    RatingWriteOutcome.NOT_FOUND -> AppResult.Failure(AppError.MissingData)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (throwable: Exception) {
+                AppResult.Failure(throwable.toAppError())
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (throwable: Exception) {
-            AppResult.Failure(throwable.toAppError())
         }
     }
 }

@@ -60,6 +60,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +70,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -96,6 +98,8 @@ import com.cydoniancitizen.bingee.data.settings.ProfileCategory
 import com.cydoniancitizen.bingee.data.settings.ProfileCollection
 import com.cydoniancitizen.bingee.data.settings.ProfileViewMode
 import com.cydoniancitizen.bingee.feature.details.WatchedDateDialog
+import java.time.LocalDate
+import java.time.ZoneId
 
 @Composable
 internal fun ProfileScreen(
@@ -113,7 +117,12 @@ internal fun ProfileScreen(
     viewModel: ProfileViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    var initialized by rememberSaveable(collectionFilter, abandonedCollection, watchingCollection) {
+        mutableStateOf(false)
+    }
     LaunchedEffect(collectionFilter, abandonedCollection, watchingCollection) {
+        if (initialized) return@LaunchedEffect
+        initialized = true
         if (watchingCollection) {
             viewModel.setWatchingCollection()
             viewModel.setCategory(ProfileCategory.TV_SERIES)
@@ -300,17 +309,26 @@ internal fun ProfileContent(
                         }
                     )
                 }
-                // Category Chips
-                FilterChip(
-                    selected = state.category == ProfileCategory.MOVIES,
-                    onClick = { onCategorySelected(ProfileCategory.MOVIES) },
-                    label = { Text(stringResource(R.string.profile_tab_movies)) }
-                )
-                FilterChip(
-                    selected = state.category == ProfileCategory.TV_SERIES,
-                    onClick = { onCategorySelected(ProfileCategory.TV_SERIES) },
-                    label = { Text(stringResource(R.string.profile_tab_tv_series)) }
-                )
+                // Category Chips (Watching and Abandoned are TV-series-only shelves)
+                if (!state.isWatchingCollection && !state.isAbandonedCollection) {
+                    FilterChip(
+                        selected = state.category == ProfileCategory.MOVIES,
+                        onClick = { onCategorySelected(ProfileCategory.MOVIES) },
+                        label = { Text(stringResource(R.string.profile_tab_movies)) }
+                    )
+                    FilterChip(
+                        selected = state.category == ProfileCategory.TV_SERIES,
+                        onClick = { onCategorySelected(ProfileCategory.TV_SERIES) },
+                        label = { Text(stringResource(R.string.profile_tab_tv_series)) }
+                    )
+                } else if (state.isWatchingCollection) {
+                    FilterChip(
+                        selected = true,
+                        enabled = false,
+                        onClick = {},
+                        label = { Text(stringResource(R.string.profile_tab_tv_series)) }
+                    )
+                }
 
                 // Sort Action Dropdown
                 var showSortMenu by remember { mutableStateOf(false) }
@@ -630,7 +648,7 @@ private fun ProfileGridItem(
                     Text(
                         text = entry.title,
                         style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
@@ -733,6 +751,7 @@ private fun ProfileGridItem(
                                     .fillMaxWidth()
                                     .height(4.dp)
                                     .clip(RoundedCornerShape(2.dp))
+                                    .clearAndSetSemantics {}
                             )
                         }
                     }
@@ -744,7 +763,7 @@ private fun ProfileGridItem(
 
     if (showWatchedDateDialog) {
         WatchedDateDialog(
-            currentDate = entry.watchedDate,
+            currentDate = entry.effectiveWatchedDate(),
             today = today,
             releaseDate = entry.releaseDate,
             mediaType = entry.mediaType,
@@ -888,7 +907,7 @@ private fun ProfileListItem(
 
     if (showWatchedDateDialog) {
         WatchedDateDialog(
-            currentDate = entry.watchedDate,
+            currentDate = entry.effectiveWatchedDate(),
             today = today,
             releaseDate = entry.releaseDate,
             mediaType = entry.mediaType,
@@ -900,6 +919,11 @@ private fun ProfileListItem(
         )
     }
 }
+
+private fun LibraryEntry.effectiveWatchedDate(): LocalDate? = watchedDate ?: when (val tracked = progress) {
+    is LibraryProgress.Movie -> (tracked.state as? MovieWatchState.Watched)?.watchedAt
+    else -> seriesCompletedAt
+}?.atZone(ZoneId.systemDefault())?.toLocalDate()
 
 @Composable
 private fun ProfileSortOption.labelString(): String = when (this) {

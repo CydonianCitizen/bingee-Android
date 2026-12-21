@@ -15,6 +15,8 @@ fun resolveSeriesTrackingState(
 ): SeriesTrackingState? {
     if (!inLibrary) return null
     if (isAbandoned) return SeriesTrackingState.ABANDONED
-    if (progress == null || progress.watchedEpisodes == 0) return SeriesTrackingState.WATCH_LATER
-    return if (progress.isComplete) SeriesTrackingState.WATCHED else SeriesTrackingState.WATCHING
+    if (progress == null) return SeriesTrackingState.WATCH_LATER
+    if (progress.isComplete) return SeriesTrackingState.WATCHED
+    if (progress.watchedEpisodes == 0) return SeriesTrackingState.WATCH_LATER
+    return SeriesTrackingState.WATCHING
 }

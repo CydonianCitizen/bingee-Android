@@ -10,6 +10,7 @@ import com.cydoniancitizen.bingee.core.result.AppResult
 import com.cydoniancitizen.bingee.data.CacheFreshnessPolicy
 import com.cydoniancitizen.bingee.data.calendar.MetadataCalendarStore
 import com.cydoniancitizen.bingee.data.library.local.EpisodeEntity
+import com.cydoniancitizen.bingee.data.library.local.EpisodeWithMediaIdRow
 import com.cydoniancitizen.bingee.data.library.local.MediaEntity
 import com.cydoniancitizen.bingee.data.library.local.SeasonEntity
 import com.cydoniancitizen.bingee.data.library.local.SeasonWithEpisodesRelation
@@ -29,6 +30,7 @@ import java.time.ZoneOffset
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -122,6 +124,13 @@ class DefaultSeriesRepositoryTest {
     }
 
     @Test
+    fun filteredSeasonDoesNotAdvanceCachedFreshness() = runTest {
+        val partial = payload(1).copy(episodes = emptyList())
+        val repository = repository(FakeSeriesDao(), FakeRemote { AppResult.Success(partial) })
+        assertEquals(AppResult.Failure(AppError.InvalidRemoteResponse), repository.refreshSeason(seriesId, 1, true))
+    }
+
+    @Test
     fun persistenceFailureDoesNotAdvanceCachedFreshness() = runTest {
         val old = now.minusSeconds(90_000)
         val dao = FakeSeriesDao(cachedAt = old, failWrites = true)
@@ -167,6 +176,32 @@ class DefaultSeriesRepositoryTest {
         assertEquals(AppResult.Success(Unit), repository.refreshSeason(seriesId, 1))
         assertEquals(listOf(1, 1, 1, 1), remote.calls)
         assertEquals("it-IT", dao.cachedLanguage)
+    }
+
+    @Test
+    fun cancellingOwnerLetsLiveJoinerFinishWithoutPoisoningInFlight() = runTest {
+        val firstGate = CompletableDeferred<Unit>()
+        val firstEntered = CompletableDeferred<Unit>()
+        var call = 0
+        val remote = FakeRemote { number ->
+            if (call++ == 0) {
+                firstEntered.complete(Unit)
+                firstGate.await()
+            }
+            AppResult.Success(payload(number))
+        }
+        val dao = FakeSeriesDao()
+        val repository = repository(dao, remote)
+
+        val owner = async { repository.refreshSeason(seriesId, 1, force = true) }
+        firstEntered.await()
+        val joiner = async { repository.refreshSeason(seriesId, 1, force = true) }
+        runCurrent()
+
+        owner.cancelAndJoin()
+        assertEquals(AppResult.Success(Unit), joiner.await())
+        assertEquals(listOf(1, 1), remote.calls)
+        assertEquals(now, dao.storedAt)
     }
 
     private fun repository(
@@ -283,10 +318,14 @@ class DefaultSeriesRepositoryTest {
         override suspend fun getEpisode(source: MediaSource, externalId: String): EpisodeEntity? = null
         override suspend fun getEpisodesForSeason(localSeasonId: Long): List<EpisodeEntity> = emptyList()
 
-        override suspend fun getEpisodesByExternalIds(
+        override suspend fun getEpisodesWithMediaByExternalIds(
             source: MediaSource,
             externalIds: List<String>
-        ): List<EpisodeEntity> = emptyList()
+        ): List<EpisodeWithMediaIdRow> = emptyList()
+
+        override suspend fun getWatchedEpisodeIds(localEpisodeIds: List<Long>): List<Long> = emptyList()
+        override suspend fun parkEpisodeNumbers(localEpisodeIds: List<Long>) = Unit
+        override suspend fun deleteEpisodesByIds(localEpisodeIds: List<Long>) = Unit
 
         override suspend fun insertEpisodes(episodes: List<EpisodeEntity>): List<Long> =
             episodes.indices.map { it + 1L }

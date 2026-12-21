@@ -6,9 +6,9 @@ import com.cydoniancitizen.bingee.core.model.MediaSource
 import com.cydoniancitizen.bingee.core.model.Season
 import com.cydoniancitizen.bingee.data.tmdb.TmdbImageUrlResolver
 import com.cydoniancitizen.bingee.data.tmdb.details.TmdbSeasonSummaryDto
+import com.cydoniancitizen.bingee.data.tmdb.normalizedOptional
+import com.cydoniancitizen.bingee.data.tmdb.parseTmdbDate
 import java.time.Duration
-import java.time.LocalDate
-import java.time.format.DateTimeParseException
 
 /** [language] is the TMDB language tag the text was requested in; null when unknown. */
 internal data class TmdbSeasonPayload(val season: Season, val episodes: List<Episode>, val language: String? = null)
@@ -20,7 +20,9 @@ internal object TmdbSeasonSummaryMapper {
         return rows.orEmpty()
             .mapNotNull { map(seriesRef, it) }
             .sortedBy(Season::seasonNumber)
-            .filter { seenIds.add(it.externalRef) && seenNumbers.add(it.seasonNumber) }
+            .filter { season ->
+                season.externalRef?.let(seenIds::add) == true && seenNumbers.add(season.seasonNumber)
+            }
     }
 
     fun map(seriesRef: ExternalMediaRef, dto: TmdbSeasonSummaryDto): Season? {
@@ -30,10 +32,10 @@ internal object TmdbSeasonSummaryMapper {
             seriesRef = seriesRef,
             externalRef = ExternalMediaRef(MediaSource.TMDB, id.toString()),
             seasonNumber = number,
-            name = dto.name.normalized(),
-            overview = dto.overview.normalized(),
+            name = dto.name.normalizedOptional(),
+            overview = dto.overview.normalizedOptional(),
             posterUrl = TmdbImageUrlResolver.detailPoster(dto.posterPath),
-            airDate = parseDate(dto.airDate),
+            airDate = parseTmdbDate(dto.airDate),
             episodeCount = dto.episodeCount?.coerceAtLeast(0) ?: 0
         )
     }
@@ -52,10 +54,10 @@ internal object TmdbSeasonDetailsMapper {
                 seriesRef = seriesRef,
                 externalRef = seasonRef,
                 seasonNumber = requestedSeasonNumber,
-                name = dto.name.normalized(),
-                overview = dto.overview.normalized(),
+                name = dto.name.normalizedOptional(),
+                overview = dto.overview.normalizedOptional(),
                 posterUrl = TmdbImageUrlResolver.detailPoster(dto.posterPath),
-                airDate = parseDate(dto.airDate),
+                airDate = parseTmdbDate(dto.airDate),
                 episodeCount = dto.episodes.orEmpty().size.coerceAtLeast(episodes.size)
             ),
             episodes = episodes
@@ -85,7 +87,7 @@ internal object TmdbSeasonDetailsMapper {
         val id = dto.id?.takeIf { it > 0 } ?: return null
         if (dto.seasonNumber != null && dto.seasonNumber != seasonNumber) return null
         val number = dto.episodeNumber?.takeIf { it > 0 } ?: return null
-        val title = dto.name.normalized() ?: return null
+        val title = dto.name.normalizedOptional() ?: return null
         return Episode(
             seriesRef = seriesRef,
             seasonRef = seasonRef,
@@ -93,18 +95,10 @@ internal object TmdbSeasonDetailsMapper {
             seasonNumber = seasonNumber,
             episodeNumber = number,
             title = title,
-            overview = dto.overview.normalized(),
-            airDate = parseDate(dto.airDate),
+            overview = dto.overview.normalizedOptional(),
+            airDate = parseTmdbDate(dto.airDate),
             runtime = dto.runtime?.takeIf { it > 0 }?.let { Duration.ofMinutes(it.toLong()) },
             stillUrl = TmdbImageUrlResolver.episodeStill(dto.stillPath)
         )
     }
-}
-
-private fun String?.normalized(): String? = this?.trim()?.takeIf(String::isNotEmpty)
-
-private fun parseDate(value: String?): LocalDate? = try {
-    value.normalized()?.let(LocalDate::parse)
-} catch (_: DateTimeParseException) {
-    null
 }

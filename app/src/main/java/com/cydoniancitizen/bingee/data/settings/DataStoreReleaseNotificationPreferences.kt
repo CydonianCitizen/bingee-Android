@@ -37,7 +37,9 @@ internal class DataStoreReleaseNotificationPreferences @Inject constructor(
             ) { portable, device ->
                 ReleaseNotificationPreferences(
                     enabled = device.enabled,
-                    leadTime = ReleaseNotificationLeadTime.entries.first { it.days == portable.notificationLeadDays },
+                    leadTime = ReleaseNotificationLeadTime.entries.firstOrNull {
+                        it.days == portable.notificationLeadDays
+                    } ?: ReleaseNotificationLeadTime.ONE_DAY,
                     movieReleases = portable.notifyMovieReleases,
                     seasonPremieres = portable.notifySeasonPremieres,
                     episodeAirings = portable.notifyEpisodeAirings
@@ -73,6 +75,7 @@ internal class DataStoreReleaseNotificationPreferences @Inject constructor(
     }
 
     private suspend fun ensureLegacyBridge() {
+        if (portableDao.getPreferences()?.legacyBridgeCompleted == true) return
         val legacy = dataStoreValues().first()
         database.withTransaction {
             val current = portableDao.getPreferences()

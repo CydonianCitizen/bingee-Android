@@ -8,17 +8,25 @@ import com.cydoniancitizen.bingee.data.settings.ProfileDisplayModes
 import com.cydoniancitizen.bingee.data.settings.ProfileViewMode
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
+import com.google.gson.JsonIOException
+import com.google.gson.JsonNull
 import com.google.gson.JsonObject
-import com.google.gson.JsonParser
+import com.google.gson.JsonParseException
+import com.google.gson.JsonPrimitive
+import com.google.gson.Strictness
 import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import com.google.gson.stream.JsonWriter
+import com.google.gson.stream.MalformedJsonException
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.FilterInputStream
+import java.io.IOException
 import java.io.InputStream
+import java.io.InputStreamReader
 import java.io.OutputStream
 import java.io.OutputStreamWriter
 import java.math.BigDecimal
-import java.nio.ByteBuffer
-import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
@@ -115,61 +123,62 @@ internal object BackupJsonCodec {
     }
 
     fun parse(input: InputStream, maxBytes: Int = MAX_BACKUP_BYTES): BackupParseResult = try {
-        val bytes = readBounded(input, maxBytes)
-        parse(bytes)
+        val bounded = SizeLimitedInputStream(input, maxBytes.coerceIn(0, MAX_BACKUP_BYTES))
+        val decoder = StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+        val reader = JsonReader(BackupTokenReader(InputStreamReader(bounded, decoder)))
+        // Match the leniency JsonParser previously used for the contents of the root.
+        reader.strictness = Strictness.LENIENT
+        readDocument(reader)
     } catch (failure: BackupParseFailure) {
         BackupParseResult.Failure(failure)
     } catch (cancellation: CancellationException) {
         throw cancellation
-    } catch (_: Exception) {
-        BackupParseResult.Failure(BackupParseFailure(BackupFailureKind.UNREADABLE))
-    }
-
-    fun parse(bytes: ByteArray): BackupParseResult = try {
-        if (bytes.size > MAX_BACKUP_BYTES) throw BackupParseFailure(BackupFailureKind.TOO_LARGE)
-        validateUtf8(bytes)
-        val root = JsonReader(bytes.inputStream().reader(StandardCharsets.UTF_8)).use(JsonParser::parseReader)
-        if (!root.isJsonObject) problem(BackupFailureKind.INVALID_STRUCTURE)
-        readDocument(root.asJsonObject)
-    } catch (failure: BackupParseFailure) {
-        BackupParseResult.Failure(failure)
-    } catch (cancellation: CancellationException) {
-        throw cancellation
-    } catch (_: com.google.gson.JsonParseException) {
-        BackupParseResult.Failure(BackupParseFailure(BackupFailureKind.MALFORMED_JSON))
     } catch (_: CharacterCodingException) {
         BackupParseResult.Failure(BackupParseFailure(BackupFailureKind.INVALID_UTF8))
+    } catch (_: EOFException) {
+        BackupParseResult.Failure(BackupParseFailure(BackupFailureKind.MALFORMED_JSON))
+    } catch (_: MalformedJsonException) {
+        BackupParseResult.Failure(BackupParseFailure(BackupFailureKind.MALFORMED_JSON))
+    } catch (failure: JsonIOException) {
+        val kind = when (failure.cause) {
+            is CharacterCodingException -> BackupFailureKind.INVALID_UTF8
+            else -> BackupFailureKind.UNREADABLE
+        }
+        BackupParseResult.Failure(BackupParseFailure(kind))
+    } catch (_: JsonParseException) {
+        BackupParseResult.Failure(BackupParseFailure(BackupFailureKind.MALFORMED_JSON))
+    } catch (_: IOException) {
+        BackupParseResult.Failure(BackupParseFailure(BackupFailureKind.UNREADABLE))
     } catch (_: Exception) {
         BackupParseResult.Failure(BackupParseFailure(BackupFailureKind.INVALID_STRUCTURE))
     }
 
-    private fun readBounded(input: InputStream, maxBytes: Int): ByteArray {
-        val output = ByteArrayOutputStream()
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        var total = 0
-        while (true) {
-            val read = input.read(buffer)
-            if (read < 0) break
-            total += read
-            if (total > maxBytes) throw BackupParseFailure(BackupFailureKind.TOO_LARGE)
-            output.write(buffer, 0, read)
+    fun parse(bytes: ByteArray): BackupParseResult {
+        if (bytes.size > MAX_BACKUP_BYTES) {
+            return BackupParseResult.Failure(BackupParseFailure(BackupFailureKind.TOO_LARGE))
         }
-        return output.toByteArray()
+        return parse(bytes.inputStream())
     }
 
-    private fun validateUtf8(bytes: ByteArray) {
-        val decoder = StandardCharsets.UTF_8.newDecoder()
-            .onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT)
-        val input = ByteBuffer.wrap(bytes)
-        val characters = CharBuffer.allocate(DEFAULT_BUFFER_SIZE)
-        // Preserve validation of every byte before JSON parsing, without a document-sized char buffer
-        // and String. In particular, invalid UTF-8 after the JSON root must still be rejected.
-        while (true) {
-            val result = decoder.decode(input, characters, true)
-            if (result.isError) result.throwException()
-            if (result.isUnderflow) break
-            characters.clear()
+    private class SizeLimitedInputStream(source: InputStream, private var remaining: Int) : FilterInputStream(source) {
+        override fun read(): Int {
+            val value = super.read()
+            if (value >= 0) consume(1)
+            return value
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            // Read one extra byte to distinguish exact size from overflow.
+            val count = super.read(buffer, offset, minOf(length, remaining + 1))
+            if (count > 0) consume(count)
+            return count
+        }
+
+        private fun consume(count: Int) {
+            if (count > remaining) problem(BackupFailureKind.TOO_LARGE)
+            remaining -= count
         }
     }
 
@@ -359,59 +368,208 @@ internal object BackupJsonCodec {
         writer.endObject()
     }
 
-    private fun readDocument(root: JsonObject): BackupParseResult {
-        val formatId = requiredString(root, "formatId")
-        if (formatId !=
-            BACKUP_FORMAT_ID
-        ) {
-            return BackupParseResult.Failure(BackupParseFailure(BackupFailureKind.WRONG_FORMAT))
+    private fun readDocument(reader: JsonReader): BackupParseResult {
+        val token = try {
+            reader.peek()
+        } catch (_: EOFException) {
+            problem(BackupFailureKind.INVALID_STRUCTURE)
         }
-        val schemaVersion = requiredInt(root, "schemaVersion")
+        if (token != JsonToken.BEGIN_OBJECT) problem(BackupFailureKind.INVALID_STRUCTURE)
+        val header = JsonObject()
+        var data: ((Int) -> BackupData)? = null
+        reader.beginObject()
+        while (reader.hasNext()) {
+            when (val name = reader.nextName()) {
+                "formatId" -> {
+                    val value = readBoundedElement(reader, maxDepth = 4, maxNodes = 4)
+                    header.add(name, value)
+                    if (requiredString(header, "formatId") != BACKUP_FORMAT_ID) {
+                        problem(BackupFailureKind.WRONG_FORMAT)
+                    }
+                }
+                "schemaVersion" -> {
+                    val value = readBoundedElement(reader, maxDepth = 4, maxNodes = 4)
+                    header.add(name, value)
+                    if (requiredInt(header, "schemaVersion") !in BACKUP_SCHEMA_VERSION_V1..BACKUP_SCHEMA_VERSION) {
+                        problem(BackupFailureKind.UNSUPPORTED_VERSION)
+                    }
+                }
+                "exportedAt" -> header.add(name, readBoundedElement(reader, maxDepth = 4, maxNodes = 4))
+                "data" -> data = readData(reader)
+                else -> reader.skipValue()
+            }
+        }
+        reader.endObject()
+        if (reader.peek() != JsonToken.END_DOCUMENT) problem(BackupFailureKind.MALFORMED_JSON)
+
+        val formatId = requiredString(header, "formatId")
+        if (formatId != BACKUP_FORMAT_ID) problem(BackupFailureKind.WRONG_FORMAT)
+        val schemaVersion = requiredInt(header, "schemaVersion")
         if (schemaVersion !in BACKUP_SCHEMA_VERSION_V1..BACKUP_SCHEMA_VERSION) {
-            return BackupParseResult.Failure(BackupParseFailure(BackupFailureKind.UNSUPPORTED_VERSION))
+            problem(BackupFailureKind.UNSUPPORTED_VERSION)
         }
-        val exportedAt = requiredInstant(root, "exportedAt")
-        val dataObj = required(root, "data").asObjectOrProblem()
-        val data = readData(dataObj, schemaVersion)
-        return BackupParseResult.Success(BackupDocument(formatId, schemaVersion, exportedAt, data))
+        val exportedAt = requiredInstant(header, "exportedAt")
+        val buildData = data ?: problem(BackupFailureKind.INVALID_STRUCTURE)
+        return BackupParseResult.Success(BackupDocument(formatId, schemaVersion, exportedAt, buildData(schemaVersion)))
     }
 
-    private fun readData(dataObj: JsonObject, schemaVersion: Int): BackupData {
-        val maxEpisodeRecords = if (schemaVersion >= 3) {
-            BackupLimits.MAX_EPISODES
-        } else {
-            BackupLimits.MAX_LEGACY_EPISODES
+    private fun readData(reader: JsonReader): (Int) -> BackupData {
+        if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+            reader.skipValue()
+            return { problem(BackupFailureKind.INVALID_STRUCTURE) }
         }
-        val media = readArray(dataObj, "media", BackupLimits.MAX_MEDIA) { readMedia(it, schemaVersion) }
-        val seasons = readArray(dataObj, "seasons", BackupLimits.MAX_SEASONS, ::readSeason)
-        val episodes = readArray(dataObj, "episodes", maxEpisodeRecords, ::readEpisode)
-        val library = readArray(dataObj, "library", BackupLimits.MAX_MEDIA, ::readLibrary)
-        val movieProgress = readArray(dataObj, "movieProgress", BackupLimits.MAX_MEDIA, ::readMovieProgress)
-        val episodeProgress = readArray(dataObj, "episodeProgress", maxEpisodeRecords, ::readEpisodeProgress)
-        val ratings = readArray(dataObj, "ratings", BackupLimits.MAX_MEDIA, ::readRating)
-        val preferences = readPreferences(required(dataObj, "preferences").asObjectOrProblem(), schemaVersion)
+        var media: Result<List<BackupMedia>>? = null
+        var seasons: Result<List<BackupSeason>>? = null
+        var episodes: Result<List<BackupEpisode>>? = null
+        var library: Result<List<BackupLibraryEntry>>? = null
+        var movieProgress: Result<List<BackupMovieProgress>>? = null
+        var episodeProgress: Result<List<BackupEpisodeProgress>>? = null
+        var ratings: Result<List<BackupRating>>? = null
+        var preferences: JsonElement? = null
+        var seriesProgress: Result<List<BackupSeriesProgress>>? = null
+        var abandonedSeries: Result<List<BackupAbandonedSeries>>? = null
+        var missingGenres = false
+        reader.beginObject()
+        while (reader.hasNext()) {
+            when (reader.nextName()) {
+                "media" -> {
+                    missingGenres = false
+                    media = readRecords(reader, BackupLimits.MAX_MEDIA) { item ->
+                        val obj = item.asObjectOrProblem()
+                        if (!obj.has("genres")) missingGenres = true
+                        readMedia(obj)
+                    }
+                }
+                "seasons" -> seasons = readRecords(reader, BackupLimits.MAX_SEASONS, ::readSeason)
+                "episodes" -> episodes = readRecords(reader, BackupLimits.MAX_EPISODES, ::readEpisode)
+                "library" -> library = readRecords(reader, BackupLimits.MAX_MEDIA, ::readLibrary)
+                "movieProgress" -> movieProgress = readRecords(reader, BackupLimits.MAX_MEDIA, ::readMovieProgress)
+                "episodeProgress" -> {
+                    episodeProgress = readRecords(reader, BackupLimits.MAX_EPISODES, ::readEpisodeProgress)
+                }
+                "ratings" -> ratings = readRecords(reader, BackupLimits.MAX_MEDIA, ::readRating)
+                "preferences" -> preferences = readBoundedElement(reader, maxDepth = 16, maxNodes = 256)
+                "seriesProgress" -> seriesProgress = readRecords(reader, BackupLimits.MAX_MEDIA, ::readSeriesProgress)
+                "abandonedSeries" -> {
+                    abandonedSeries = readRecords(reader, BackupLimits.MAX_MEDIA, ::readAbandonedSeries)
+                }
+                else -> reader.skipValue()
+            }
+        }
+        reader.endObject()
 
-        val seriesProgress = readOptionalArray(dataObj, "seriesProgress", BackupLimits.MAX_MEDIA, ::readSeriesProgress)
-        val abandonedSeries = readOptionalArray(
-            dataObj,
-            "abandonedSeries",
-            BackupLimits.MAX_MEDIA,
-            ::readAbandonedSeries
-        )
-
-        return BackupData(
-            media = media,
-            seasons = seasons,
-            episodes = episodes,
-            library = library,
-            movieProgress = movieProgress,
-            episodeProgress = episodeProgress,
-            ratings = ratings,
-            preferences = preferences,
-            seriesProgress = seriesProgress,
-            abandonedSeries = abandonedSeries
-        )
+        // The schema version may follow data. Only genres and preferences depend on it.
+        return { version ->
+            val titles = media.requiredRecords()
+            if (version >= BACKUP_SCHEMA_VERSION_V2 && missingGenres) problem(BackupFailureKind.INVALID_STRUCTURE)
+            BackupData(
+                media = titles,
+                seasons = seasons.requiredRecords(),
+                episodes = episodes.requiredRecords(),
+                library = library.requiredRecords(),
+                movieProgress = movieProgress.requiredRecords(),
+                episodeProgress = episodeProgress.requiredRecords(),
+                ratings = ratings.requiredRecords(),
+                preferences = readPreferences(
+                    preferences?.asObjectOrProblem() ?: problem(BackupFailureKind.INVALID_STRUCTURE),
+                    version
+                ),
+                seriesProgress = seriesProgress?.getOrThrow().orEmpty(),
+                abandonedSeries = abandonedSeries?.getOrThrow().orEmpty()
+            )
+        }
     }
+
+    private fun <T> readRecords(reader: JsonReader, maxCount: Int, parseItem: (JsonElement) -> T): Result<List<T>> {
+        if (reader.peek() != JsonToken.BEGIN_ARRAY) {
+            reader.skipValue()
+            return Result.failure(BackupParseFailure(BackupFailureKind.INVALID_STRUCTURE))
+        }
+        val records = ArrayList<T>()
+        var failure: Exception? = null
+        var count = 0
+        reader.beginArray()
+        while (reader.hasNext()) {
+            // Collection overflow takes precedence over an invalid record in that collection.
+            if (count++ == maxCount) {
+                failure = BackupParseFailure(BackupFailureKind.TOO_LARGE)
+                records.clear()
+            }
+            if (failure != null) {
+                reader.skipValue()
+                continue
+            }
+            val item = readBoundedElement(
+                reader,
+                maxDepth = MAX_ELEMENT_DEPTH,
+                maxNodes = MAX_RECORD_NODES
+            )
+            try {
+                records.add(parseItem(item))
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (invalidRecord: Exception) {
+                failure = invalidRecord
+                records.clear()
+            }
+        }
+        reader.endArray()
+        return if (failure == null) Result.success(records) else Result.failure(failure)
+    }
+
+    private fun readBoundedElement(reader: JsonReader, maxDepth: Int, maxNodes: Int): JsonElement {
+        var nodes = 0
+        fun step(depth: Int): JsonElement {
+            if (depth > maxDepth || ++nodes > maxNodes) problem(BackupFailureKind.TOO_LARGE)
+            return when (reader.peek()) {
+                JsonToken.BEGIN_OBJECT -> {
+                    reader.beginObject()
+                    val obj = JsonObject()
+                    while (reader.hasNext()) {
+                        val name = reader.nextName()
+                        if (name.length > BackupLimits.MAX_STRING) problem(BackupFailureKind.TOO_LARGE)
+                        obj.add(name, step(depth + 1))
+                    }
+                    reader.endObject()
+                    obj
+                }
+                JsonToken.BEGIN_ARRAY -> {
+                    reader.beginArray()
+                    val array = JsonArray()
+                    while (reader.hasNext()) array.add(step(depth + 1))
+                    reader.endArray()
+                    array
+                }
+                JsonToken.STRING -> JsonPrimitive(
+                    reader.nextString().also {
+                        if (it.length > BackupLimits.MAX_STRING) problem(BackupFailureKind.TOO_LARGE)
+                    }
+                )
+                JsonToken.NUMBER -> {
+                    val raw = reader.nextString()
+                    if (raw.length > 64) problem(BackupFailureKind.TOO_LARGE)
+                    JsonPrimitive(
+                        try {
+                            BigDecimal(raw)
+                        } catch (_: NumberFormatException) {
+                            problem(BackupFailureKind.INVALID_STRUCTURE)
+                        }
+                    )
+                }
+                JsonToken.BOOLEAN -> JsonPrimitive(reader.nextBoolean())
+                JsonToken.NULL -> {
+                    reader.nextNull()
+                    JsonNull.INSTANCE
+                }
+                JsonToken.END_OBJECT, JsonToken.END_ARRAY, JsonToken.END_DOCUMENT, JsonToken.NAME ->
+                    problem(BackupFailureKind.INVALID_STRUCTURE)
+            }
+        }
+        return step(0)
+    }
+
+    private fun <T> Result<List<T>>?.requiredRecords(): List<T> =
+        this?.getOrThrow() ?: problem(BackupFailureKind.INVALID_STRUCTURE)
 
     private fun readRef(value: JsonElement): BackupRef {
         val objectValue = value.asObjectOrProblem()
@@ -426,27 +584,20 @@ internal object BackupJsonCodec {
         return BackupRef(source, externalId)
     }
 
-    private fun readMedia(value: JsonElement, schemaVersion: Int): BackupMedia {
-        val objectValue = value.asObjectOrProblem()
-        return BackupMedia(
-            primaryRef = readRef(required(objectValue, "primaryRef")),
-            externalRefs = requiredArray(objectValue, "externalRefs", BackupLimits.MAX_MEDIA).map(::readRef),
-            mediaType = readMediaType(requiredString(objectValue, "mediaType")),
-            title = requiredString(objectValue, "title"),
-            originalTitle = nullableString(objectValue, "originalTitle"),
-            overview = nullableString(objectValue, "overview"),
-            posterUrl = nullableString(objectValue, "posterUrl"),
-            releaseDate = nullableDate(objectValue, "releaseDate"),
-            isFavorite = booleanOrDefault(objectValue, "isFavorite", false),
-            favoriteAddedAt = nullableInstant(objectValue, "favoriteAddedAt"),
-            runtimeMinutes = nullableInt(objectValue, "runtimeMinutes"),
-            genres = if (schemaVersion >= 2) {
-                readArray(objectValue, "genres", BackupLimits.MAX_GENRES_PER_MEDIA, ::readGenre)
-            } else {
-                readOptionalArray(objectValue, "genres", BackupLimits.MAX_GENRES_PER_MEDIA, ::readGenre)
-            }
-        )
-    }
+    private fun readMedia(objectValue: JsonObject): BackupMedia = BackupMedia(
+        primaryRef = readRef(required(objectValue, "primaryRef")),
+        externalRefs = requiredArray(objectValue, "externalRefs", BackupLimits.MAX_MEDIA).map(::readRef),
+        mediaType = readMediaType(requiredString(objectValue, "mediaType")),
+        title = requiredString(objectValue, "title"),
+        originalTitle = nullableString(objectValue, "originalTitle"),
+        overview = nullableString(objectValue, "overview"),
+        posterUrl = nullableString(objectValue, "posterUrl"),
+        releaseDate = nullableDate(objectValue, "releaseDate"),
+        isFavorite = booleanOrDefault(objectValue, "isFavorite", false),
+        favoriteAddedAt = nullableInstant(objectValue, "favoriteAddedAt"),
+        runtimeMinutes = nullableInt(objectValue, "runtimeMinutes"),
+        genres = readOptionalArray(objectValue, "genres", BackupLimits.MAX_GENRES_PER_MEDIA, ::readGenre)
+    )
 
     private fun readGenre(value: JsonElement): BackupGenre {
         val obj = value.asObjectOrProblem()
@@ -589,11 +740,6 @@ internal object BackupJsonCodec {
         problem(BackupFailureKind.INVALID_STRUCTURE)
     }
 
-    private fun <T> readArray(obj: JsonObject, key: String, maxCount: Int, parseItem: (JsonElement) -> T): List<T> {
-        val jsonArray = requiredArray(obj, key, maxCount)
-        return jsonArray.map(parseItem)
-    }
-
     private fun <T> readOptionalArray(
         obj: JsonObject,
         key: String,
@@ -697,6 +843,9 @@ internal object BackupJsonCodec {
             problem(BackupFailureKind.INVALID_STRUCTURE)
         }
     }
+
+    private const val MAX_ELEMENT_DEPTH = 32
+    private const val MAX_RECORD_NODES = 250_000
 
     private fun problem(kind: BackupFailureKind): Nothing = throw BackupParseFailure(kind)
 }

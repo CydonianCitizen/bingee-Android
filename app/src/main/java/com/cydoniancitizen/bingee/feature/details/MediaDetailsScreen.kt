@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
@@ -79,7 +80,6 @@ import com.cydoniancitizen.bingee.core.model.MediaType
 import com.cydoniancitizen.bingee.core.model.ProductionStatus
 import com.cydoniancitizen.bingee.core.model.WatchedDateChoice
 import com.cydoniancitizen.bingee.core.model.WatchedDateValidationResult
-import com.cydoniancitizen.bingee.core.model.isValid
 import com.cydoniancitizen.bingee.core.model.validateWatchedDate
 import com.cydoniancitizen.bingee.core.result.AppError
 import com.cydoniancitizen.bingee.core.ui.formatLocalized
@@ -441,10 +441,12 @@ private fun DetailBody(
                         state, onToggleLibrary, onToggleMovieWatched, onToggleSeriesAbandoned, onSetWatchedDate,
                         onGoToEpisode = { target ->
                             val season = (series.content as? SeriesContentState.Ready)?.seasons
-                                ?.firstOrNull { it.season.externalRef == target.episode.seasonRef }
+                                ?.firstOrNull { it.season.seasonNumber == target.episode.seasonNumber }
                             if (season != null) {
                                 pendingEpisode = target
-                                if (season.season.externalRef !in series.expandedSeasons) onToggleSeasonExpanded(season)
+                                if (season.season.seasonNumber !in series.expandedSeasons) {
+                                    onToggleSeasonExpanded(season)
+                                }
                             }
                         },
                         onSelectRating, onSaveRating, onRemoveRating, onDismissRatingError,
@@ -454,7 +456,11 @@ private fun DetailBody(
                         modifier = sectionModifier,
                         verticalArrangement = Arrangement.spacedBy(BingeeDimensions.elementSpacing)
                     ) {
-                        Text(stringResource(R.string.detail_overview), style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            stringResource(R.string.detail_overview),
+                            modifier = Modifier.semantics { heading() },
+                            style = MaterialTheme.typography.titleLarge
+                        )
                         Text(requireNotNull(details.overview), style = MaterialTheme.typography.bodyLarge)
                     }
                 }
@@ -504,7 +510,7 @@ private fun DetailBody(
 
 @Composable
 private fun DetailField(@StringRes labelRes: Int, value: String) {
-    Text(stringResource(labelRes), fontWeight = FontWeight.Bold)
+    Text(stringResource(labelRes), style = MaterialTheme.typography.titleSmall)
     Text(value)
 }
 
@@ -613,11 +619,14 @@ internal fun WatchedDateDialog(
     mediaType: MediaType = MediaType.MOVIE,
     onConfirm: (LocalDate) -> Unit,
     onDismiss: () -> Unit,
-    isFinalCompletion: Boolean = true,
-    initialChoice: WatchedDateChoice = WatchedDateChoice.TODAY
+    isFinalCompletion: Boolean = true
 ) {
-    var selectedChoice by rememberSaveable { mutableStateOf(initialChoice) }
-    var customDateEpochDay by rememberSaveable { mutableLongStateOf((currentDate ?: today).toEpochDay()) }
+    // Keep the opening date so saving an untouched draft cannot overwrite a newer observation.
+    val openingDateEpochDay by rememberSaveable { mutableStateOf(currentDate?.toEpochDay()) }
+    var selectedChoice by rememberSaveable {
+        mutableStateOf(openingDateEpochDay?.let { WatchedDateChoice.CUSTOM_DATE })
+    }
+    var customDateEpochDay by rememberSaveable { mutableLongStateOf(openingDateEpochDay ?: today.toEpochDay()) }
     val customDate = LocalDate.ofEpochDay(customDateEpochDay)
     var showCustomDatePicker by rememberSaveable { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
@@ -625,8 +634,9 @@ internal fun WatchedDateDialog(
 
     val resolvedDate = when (selectedChoice) {
         WatchedDateChoice.TODAY -> today
-        WatchedDateChoice.RELEASE_DATE -> releaseDate ?: today
+        WatchedDateChoice.RELEASE_DATE -> releaseDate
         WatchedDateChoice.CUSTOM_DATE -> customDate
+        null -> null
     }
 
     val titleRes = when {
@@ -649,6 +659,7 @@ internal fun WatchedDateDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .selectable(
                                 selected = selectedChoice == choice,
                                 onClick = {
@@ -699,20 +710,23 @@ internal fun WatchedDateDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                val result = validateWatchedDate(resolvedDate, releaseDate, today)
-                if (result.isValid()) {
-                    onConfirm(resolvedDate)
-                } else {
-                    validationError = when (result) {
-                        is WatchedDateValidationResult.FutureDateRejected ->
-                            futureDateError
+            TextButton(
+                enabled = resolvedDate != null,
+                onClick = {
+                    val date = resolvedDate ?: return@TextButton
+                    if (date.toEpochDay() == openingDateEpochDay || date == currentDate) {
+                        onDismiss()
+                        return@TextButton
+                    }
+
+                    when (validateWatchedDate(date, releaseDate, today)) {
+                        WatchedDateValidationResult.Valid -> onConfirm(date)
+                        is WatchedDateValidationResult.FutureDateRejected -> validationError = futureDateError
                         is WatchedDateValidationResult.DatePrecedesReleaseRejected ->
-                            beforeReleaseDateError
-                        else -> null
+                            validationError = beforeReleaseDateError
                     }
                 }
-            }) {
+            ) {
                 Text(stringResource(R.string.action_save))
             }
         },
@@ -724,14 +738,16 @@ internal fun WatchedDateDialog(
     )
 
     if (showCustomDatePicker) {
-        val initialEpochMillis = customDate.atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+        val yearRange = androidx.compose.material3.DatePickerDefaults.YearRange
+        val initialEpochMillis = customDate.pickerMillisOrNull(yearRange)
         val datePickerState = androidx.compose.material3.rememberDatePickerState(
-            initialSelectedDateMillis = initialEpochMillis
+            initialSelectedDateMillis = initialEpochMillis,
+            yearRange = yearRange
         )
         androidx.compose.material3.DatePickerDialog(
             onDismissRequest = { showCustomDatePicker = false },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = datePickerState.selectedDateMillis != null, onClick = {
                     datePickerState.selectedDateMillis?.let { millis ->
                         customDateEpochDay = java.time.Instant.ofEpochMilli(millis)
                             .atZone(java.time.ZoneOffset.UTC)
@@ -783,3 +799,6 @@ internal fun LazyListScope.detailSectionItem(
         Box(Modifier.padding(bottom = BingeeDimensions.contentSpacing)) { content() }
     }
 }
+
+internal fun LocalDate.pickerMillisOrNull(yearRange: IntRange): Long? =
+    takeIf { it.year in yearRange }?.atStartOfDay(java.time.ZoneOffset.UTC)?.toInstant()?.toEpochMilli()

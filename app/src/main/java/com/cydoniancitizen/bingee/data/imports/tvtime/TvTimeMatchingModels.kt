@@ -69,7 +69,7 @@ internal data class TmdbImportEpisodeCandidate(
             seriesRef = episode.seriesRef,
             seasonNumber = episode.seasonNumber,
             episodeNumber = episode.episodeNumber,
-            title = episode.title,
+            title = episode.title ?: "Episode ${episode.episodeNumber}",
             airDate = episode.airDate
         )
     }

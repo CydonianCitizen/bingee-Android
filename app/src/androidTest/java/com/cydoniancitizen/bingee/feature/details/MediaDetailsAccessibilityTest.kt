@@ -181,7 +181,7 @@ class MediaDetailsAccessibilityTest {
                     },
                     onToggleSeasonExpanded = { cached ->
                         state =
-                            state.copy(series = state.series.copy(expandedSeasons = setOf(cached.season.externalRef)))
+                            state.copy(series = state.series.copy(expandedSeasons = setOf(cached.season.seasonNumber)))
                     }
                 )
             }

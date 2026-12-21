@@ -16,7 +16,7 @@ internal object TvTimeImportLimits {
     const val MAX_SERIES_RECORDS = 50_000
     const val MAX_MEDIA_RECORDS = PortableRecordLimits.MAX_MEDIA
     const val MAX_SEASON_RECORDS = PortableRecordLimits.MAX_SEASONS
-    const val MAX_EPISODE_RECORDS = PortableRecordLimits.MAX_EPISODES
+    const val MAX_EPISODE_RECORDS = 100_000
     const val MAX_LIST_ITEMS = 100_000
     const val MAX_STRING_LENGTH = 8_192
     const val MAX_UNKNOWN_FIELD_WARNINGS = 2_000

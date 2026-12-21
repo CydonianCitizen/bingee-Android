@@ -5,7 +5,7 @@ import java.time.LocalDate
 
 data class Season(
     val seriesRef: ExternalMediaRef,
-    val externalRef: ExternalMediaRef,
+    val externalRef: ExternalMediaRef?,
     val seasonNumber: Int,
     val name: String? = null,
     val overview: String? = null,
@@ -16,7 +16,7 @@ data class Season(
     init {
         require(seasonNumber >= 0) { "Season number must not be negative" }
         require(episodeCount >= 0) { "Episode count must not be negative" }
-        require(externalRef.source == seriesRef.source) {
+        require(externalRef == null || externalRef.source == seriesRef.source) {
             "Season and series references must use the same provider"
         }
     }

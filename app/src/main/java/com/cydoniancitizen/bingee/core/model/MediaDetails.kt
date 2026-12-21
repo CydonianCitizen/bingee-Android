@@ -41,6 +41,7 @@ data class MediaDetails(
     val posterUrl: String? = null,
     val backdropUrl: String? = null,
     val releaseDate: LocalDate? = null,
+    val releaseYear: Int? = releaseDate?.year,
     val productionStatus: ProductionStatus = ProductionStatus.UNKNOWN,
     val originalLanguage: String? = null,
     val runtime: Duration? = null,

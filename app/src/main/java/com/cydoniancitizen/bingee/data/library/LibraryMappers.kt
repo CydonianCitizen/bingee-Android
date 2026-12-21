@@ -9,9 +9,11 @@ import com.cydoniancitizen.bingee.core.model.MediaType
 import com.cydoniancitizen.bingee.core.model.MovieWatchState
 import com.cydoniancitizen.bingee.core.model.PersonalRating
 import com.cydoniancitizen.bingee.core.model.PersonalViewingEntry
+import com.cydoniancitizen.bingee.core.model.SeriesMetadataState
 import com.cydoniancitizen.bingee.core.model.SeriesProgress
 import com.cydoniancitizen.bingee.core.model.WatchedEpisodeActivity
 import com.cydoniancitizen.bingee.core.model.isSeriesComplete
+import com.cydoniancitizen.bingee.core.model.resolveSeriesMetadataState
 import com.cydoniancitizen.bingee.core.model.resolveTmdbRef
 import com.cydoniancitizen.bingee.data.library.local.ExternalRefEntity
 import com.cydoniancitizen.bingee.data.library.local.LibraryDao
@@ -36,7 +38,7 @@ internal fun LibraryItemWithRefs.toDomain(
     progressRow: LibraryDao.LibraryProgressRow? = null,
     rating: MediaRatingEntity? = null
 ): LibraryEntry {
-    val refs = externalRefs.map(ExternalRefEntity::toDomain)
+    val refs = externalRefs.filterNot { it.isAlias }.map(ExternalRefEntity::toDomain)
     require(refs.isNotEmpty()) { "Persisted library item has no external reference" }
     val selectedRef = refs.resolveTmdbRef()
         ?: preferredRef?.takeIf(refs::contains)
@@ -45,7 +47,7 @@ internal fun LibraryItemWithRefs.toDomain(
     val domainWatchedDate = progressRow?.let {
         if (media.mediaType == MediaType.MOVIE) {
             it.movieWatchedDate
-        } else if (isSeriesComplete(it.watchedEpisodes, it.trackableEpisodes, it.hasSufficientCoverage)) {
+        } else if ((domainProgress as? LibraryProgress.Series)?.progress?.isComplete == true) {
             it.seriesWatchedDate
         } else {
             null
@@ -58,6 +60,7 @@ internal fun LibraryItemWithRefs.toDomain(
         originalTitle = media.originalTitle,
         posterUrl = media.posterUrl,
         releaseDate = media.releaseDate,
+        releaseYear = media.releaseDate?.year ?: media.releaseYear,
         overview = media.overview,
         addedAt = addedAt ?: media.createdAt,
         progress = domainProgress,
@@ -76,23 +79,35 @@ internal fun LibraryDao.LibraryProgressRow?.toDomainProgress(mediaType: MediaTyp
     mediaType == MediaType.MOVIE -> LibraryProgress.Movie(
         movieWatchedAt?.let { MovieWatchState.Watched(it, movieWatchedDate) } ?: MovieWatchState.Unwatched
     )
-    trackableEpisodes == 0 -> LibraryProgress.Unavailable
-    else -> LibraryProgress.Series(
-        SeriesProgress(
-            watchedEpisodes = watchedEpisodes,
-            trackableEpisodes = trackableEpisodes,
-            completedSeasons = completedSeasons,
-            trackableSeasons = trackableSeasons,
-            isComplete = isSeriesComplete(watchedEpisodes, trackableEpisodes, hasSufficientCoverage),
-            watchedDate = seriesWatchedDate,
-            lastWatchedAt = lastProgressAt,
-            nextEpisode = if (nextSeasonNumber != null && nextEpisodeNumber != null) {
-                com.cydoniancitizen.bingee.core.model.EpisodePosition(nextSeasonNumber, nextEpisodeNumber)
-            } else {
-                null
-            }
+    trackableEpisodes == 0 && seriesCompletedAt == null -> LibraryProgress.Unavailable
+    else -> {
+        val metadataState = resolveSeriesMetadataState(hasProviderMetadata, hasSufficientCoverage)
+        val hasExplicitCompletion = seriesCompletedAt != null
+        LibraryProgress.Series(
+            SeriesProgress(
+                watchedEpisodes = watchedEpisodes,
+                trackableEpisodes = trackableEpisodes,
+                completedSeasons = completedSeasons,
+                trackableSeasons = trackableSeasons,
+                isComplete = isSeriesComplete(
+                    watchedEpisodes = watchedEpisodes,
+                    trackableEpisodes = trackableEpisodes,
+                    hasSufficientCoverage = hasSufficientCoverage,
+                    metadataState = metadataState,
+                    hasExplicitCompletion = hasExplicitCompletion
+                ),
+                watchedDate = seriesWatchedDate,
+                lastWatchedAt = lastProgressAt,
+                nextEpisode = if (nextSeasonNumber != null && nextEpisodeNumber != null) {
+                    com.cydoniancitizen.bingee.core.model.EpisodePosition(nextSeasonNumber, nextEpisodeNumber)
+                } else {
+                    null
+                },
+                metadataState = metadataState,
+                hasExplicitCompletion = hasExplicitCompletion
+            )
         )
-    )
+    }
 }
 
 internal fun ExternalRefEntity.toDomain(): ExternalMediaRef = ExternalMediaRef(source = source, externalId = externalId)
@@ -127,7 +142,8 @@ internal fun LibraryDao.PersonalViewingRow.toDomain(
         null
     },
     genres = genres,
-    releaseDate = media.releaseDate
+    releaseDate = media.releaseDate,
+    releaseYear = media.releaseDate?.year ?: media.releaseYear
 )
 
 internal fun LibraryDao.PersonalViewingGenreRow.toDomainOrNull(): Genre? =

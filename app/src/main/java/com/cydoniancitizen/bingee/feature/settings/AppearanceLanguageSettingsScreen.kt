@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -124,7 +125,11 @@ internal fun AppearanceLanguageSettingsContent(
         HorizontalDivider()
 
         Column(verticalArrangement = Arrangement.spacedBy(BingeeDimensions.elementSpacing)) {
-            Text(stringResource(R.string.settings_spoilers_title), style = MaterialTheme.typography.titleMedium)
+            Text(
+                stringResource(R.string.settings_spoilers_title),
+                modifier = Modifier.semantics { heading() },
+                style = MaterialTheme.typography.titleMedium
+            )
             Text(
                 text = stringResource(R.string.settings_spoilers_body),
                 style = MaterialTheme.typography.bodyMedium,
@@ -196,8 +201,9 @@ private fun AppearanceSection(
         }
     )
 
+    val themeTitle = stringResource(R.string.settings_theme_title)
     Column(verticalArrangement = Arrangement.spacedBy(BingeeDimensions.elementSpacing)) {
-        Text(stringResource(R.string.settings_theme_title), style = MaterialTheme.typography.titleMedium)
+        Text(themeTitle, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
         ExposedDropdownMenuBox(
             expanded = expanded,
             onExpandedChange = onExpandedChange,
@@ -212,6 +218,7 @@ private fun AppearanceSection(
                 modifier = Modifier
                     .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                     .fillMaxWidth()
+                    .semantics { contentDescription = "$themeTitle: $currentThemeLabel" }
             )
             ExposedDropdownMenu(
                 expanded = expanded,
@@ -251,9 +258,11 @@ private fun LanguageSection(
         }
     )
 
+    val languageTitle = stringResource(R.string.settings_language_title)
     Column(verticalArrangement = Arrangement.spacedBy(BingeeDimensions.elementSpacing)) {
         Text(
-            text = stringResource(R.string.settings_language_title),
+            text = languageTitle,
+            modifier = Modifier.semantics { heading() },
             style = MaterialTheme.typography.titleMedium
         )
         ExposedDropdownMenuBox(
@@ -270,6 +279,7 @@ private fun LanguageSection(
                 modifier = Modifier
                     .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                     .fillMaxWidth()
+                    .semantics { contentDescription = "$languageTitle: $currentLanguageLabel" }
             )
             ExposedDropdownMenu(
                 expanded = expanded,

@@ -101,9 +101,13 @@ class DefaultWatchProgressRepositoryTest {
         val dao = FakeProgressDao()
         val repository = DefaultWatchProgressRepository(dao, clock, dateSource)
 
-        assertEquals(AppResult.Success(Unit), repository.markEpisodeWatched(ref("101")))
+        assertEquals(AppResult.Success(true), repository.markEpisodeWatched(ref("101")))
         assertEquals(LocalDate.of(2026, 8, 3), dao.lastDate)
         assertEquals(now, dao.lastInstant)
+        dao.outcome = ProgressWriteOutcome.UNCHANGED
+        assertEquals(AppResult.Success(false), repository.markEpisodeWatched(ref("101"), "home"))
+        dao.outcome = ProgressWriteOutcome.SUCCESS
+        assertEquals(AppResult.Success(false), repository.undoEpisodeWatch(ref("101"), "home"))
         assertEquals(AppResult.Success(Unit), repository.markEpisodeUnwatched(ref("101")))
         assertEquals(AppResult.Success(Unit), repository.markSeasonWatched(ref("11")))
         assertEquals(AppResult.Success(Unit), repository.markSeasonUnwatched(ref("11")))
@@ -169,7 +173,8 @@ class DefaultWatchProgressRepositoryTest {
             source: MediaSource,
             externalId: String,
             today: LocalDate,
-            watchedAt: Instant
+            watchedAt: Instant,
+            undoToken: String?
         ): ProgressWriteOutcome = record(today, watchedAt)
 
         override suspend fun markEpisodeUnwatched(source: MediaSource, externalId: String): ProgressWriteOutcome =
@@ -204,7 +209,8 @@ class DefaultWatchProgressRepositoryTest {
             mediaType: MediaType,
             externalId: String,
             watchedDate: LocalDate?,
-            now: Instant
+            now: Instant,
+            today: LocalDate?
         ): ProgressWriteOutcome = record(date = watchedDate, at = now)
 
         override suspend fun markMovieUnwatched(source: MediaSource, externalId: String): ProgressWriteOutcome =
@@ -235,13 +241,14 @@ class DefaultWatchProgressRepositoryTest {
         override suspend fun getMovieProgressByMediaId(localMediaId: Long): MovieWatchProgressEntity? = null
         override suspend fun getSeriesProgressByMediaId(localMediaId: Long): SeriesWatchProgressEntity? = null
         override suspend fun getSeriesCompletion(localMediaId: Long, today: LocalDate): SeriesCompletionRow =
-            SeriesCompletionRow(0, 0, true)
+            SeriesCompletionRow(0, 0, true, true)
         override suspend fun getSeasonByLocalId(localSeasonId: Long): SeasonEntity? = null
         override suspend fun insertSeriesProgress(progress: SeriesWatchProgressEntity): Long = 1
         override suspend fun deleteSeriesProgress(localMediaId: Long) = Unit
         override suspend fun insertEpisodeProgress(progress: EpisodeWatchProgressEntity): Long = 1
         override suspend fun insertEpisodeProgress(progress: List<EpisodeWatchProgressEntity>) = Unit
         override suspend fun insertMovieProgress(progress: MovieWatchProgressEntity): Long = 1
+        override suspend fun deleteOwnedEpisodeProgress(localEpisodeId: Long, token: String): Int = 0
         override suspend fun deleteEpisodeProgress(localEpisodeId: Long) = Unit
         override suspend fun deleteSeasonProgress(localSeasonId: Long) = Unit
         override suspend fun deleteMovieProgress(localMediaId: Long) = Unit

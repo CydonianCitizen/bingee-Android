@@ -20,8 +20,7 @@ internal const val MAX_BACKUP_BYTES = 50 * 1024 * 1024
 internal object BackupLimits {
     const val MAX_MEDIA = PortableRecordLimits.MAX_MEDIA
     const val MAX_SEASONS = PortableRecordLimits.MAX_SEASONS
-    const val MAX_EPISODES = PortableRecordLimits.MAX_EPISODES
-    const val MAX_LEGACY_EPISODES = 500_000
+    const val MAX_EPISODES = 500_000
     const val MAX_STRING = 8_192
     const val MAX_URL = 2_048
     const val MAX_GENRES_PER_MEDIA = 100
@@ -266,6 +265,10 @@ internal enum class BackupFailureKind {
     CONFLICTING_REFERENCE,
     WRITE_FAILED,
     EXPORT_TOO_LARGE,
+    INSUFFICIENT_STORAGE,
+    INTEGRITY_MISMATCH,
+    STALE_PREVIEW,
+    COMMIT_UNCERTAIN,
     TRANSACTION_FAILED,
     SCHEDULING_WARNING
 }

@@ -12,7 +12,6 @@ import com.cydoniancitizen.bingee.data.imports.model.ImportedSourceIdentity
 import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlinx.coroutines.CancellationException
 
 internal data class TvTimeMediaImportSource(
     val title: String,

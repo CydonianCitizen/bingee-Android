@@ -259,18 +259,20 @@ internal class TvTimeSourceParser @Inject constructor(private val zipGateway: Tv
             fail(TvTimeParseFailureKind.TOO_LARGE)
         }
 
+        val movieTvTimeUuids = movies.flatMapTo(HashSet()) { movie ->
+            movie.identities
+                .filter { it.namespace == ImportedIdentityNamespace.TV_TIME }
+                .map { it.value }
+        }
+        val seriesTvdbIds = series.flatMapTo(HashSet()) { show ->
+            show.identities
+                .filter { it.namespace == ImportedIdentityNamespace.TVDB }
+                .map { it.value }
+        }
         listLinks.forEach { link ->
             val found = when (link.type) {
-                "movie" -> link.uuid != null && movies.any {
-                    it.identities.any { identity ->
-                        identity.namespace == ImportedIdentityNamespace.TV_TIME && identity.value == link.uuid
-                    }
-                }
-                else -> link.tvdbId != null && series.any {
-                    it.identities.any { identity ->
-                        identity.namespace == ImportedIdentityNamespace.TVDB && identity.value == link.tvdbId.toString()
-                    }
-                }
+                "movie" -> link.uuid != null && link.uuid in movieTvTimeUuids
+                else -> link.tvdbId != null && link.tvdbId.toString() in seriesTvdbIds
             }
             if (!found) warnings.add(ImportWarning(ImportWarningCode.ORPHAN_LIST_LINK, link.location))
         }
@@ -353,7 +355,7 @@ internal class TvTimeSourceParser @Inject constructor(private val zipGateway: Tv
         identityOwners: MutableMap<String, String>
     ): ParsedValue<ImportedMediaHint> {
         val location = ImportSourceLocation(entryIndex, index, "$[$index]")
-        val originalOwners = identityOwners.toMap()
+        val addedIdentityKeys = mutableListOf<String>()
         return try {
             val objectValue = value.asObjectOrInvalid()
             warnUnknown(objectValue, MOVIE_FIELDS, location, warnings)
@@ -375,7 +377,7 @@ internal class TvTimeSourceParser @Inject constructor(private val zipGateway: Tv
                 tvdb?.let { add(ImportedSourceIdentity(ImportedIdentityNamespace.TVDB, it.toString())) }
                 add(ImportedSourceIdentity(ImportedIdentityNamespace.TV_TIME, uuid))
             }
-            ensureUniqueIdentities(identityOwners, identities, "movie:$index")
+            ensureUniqueIdentities(identityOwners, identities, "movie:$index", addedIdentityKeys)
             val recordWarnings = buildList {
                 add(ImportWarning(ImportWarningCode.UNSUPPORTED_FIELD, location, "is_favorite"))
                 add(ImportWarning(ImportWarningCode.UNSUPPORTED_FIELD, location, "rewatch_count"))
@@ -397,8 +399,7 @@ internal class TvTimeSourceParser @Inject constructor(private val zipGateway: Tv
                 null
             )
         } catch (_: InvalidRecordException) {
-            identityOwners.clear()
-            identityOwners.putAll(originalOwners)
+            addedIdentityKeys.forEach(identityOwners::remove)
             ParsedValue(null, ImportWarning(ImportWarningCode.INVALID_RECORD, location))
         }
     }
@@ -411,7 +412,7 @@ internal class TvTimeSourceParser @Inject constructor(private val zipGateway: Tv
         identityOwners: MutableMap<String, String>
     ): ParsedSeriesResult {
         val location = ImportSourceLocation(entryIndex, index, "$[$index]")
-        val originalOwners = identityOwners.toMap()
+        val addedIdentityKeys = mutableListOf<String>()
         return try {
             val objectValue = value.asObjectOrInvalid()
             warnUnknown(objectValue, SERIES_FIELDS, location, warnings)
@@ -430,7 +431,7 @@ internal class TvTimeSourceParser @Inject constructor(private val zipGateway: Tv
                 imdb?.let { add(ImportedSourceIdentity(ImportedIdentityNamespace.IMDB, it)) }
                 add(ImportedSourceIdentity(ImportedIdentityNamespace.TV_TIME, uuid))
             }
-            ensureUniqueIdentities(identityOwners, identities, "series:$index")
+            ensureUniqueIdentities(identityOwners, identities, "series:$index", addedIdentityKeys)
             val recordWarnings = buildList {
                 add(ImportWarning(ImportWarningCode.UNSUPPORTED_FIELD, location, "is_favorite"))
                 add(ImportWarning(ImportWarningCode.UNSUPPORTED_FIELD, location, "status"))
@@ -474,6 +475,7 @@ internal class TvTimeSourceParser @Inject constructor(private val zipGateway: Tv
                         seasonNumber = seasonNumber,
                         specialsSeason = specialsSeason,
                         identityOwners = identityOwners,
+                        addedIdentityKeys = addedIdentityKeys,
                         warnings = warnings
                     )
                     if (parsedEpisode == null) {
@@ -510,8 +512,7 @@ internal class TvTimeSourceParser @Inject constructor(private val zipGateway: Tv
                 warning = null
             )
         } catch (_: InvalidRecordException) {
-            identityOwners.clear()
-            identityOwners.putAll(originalOwners)
+            addedIdentityKeys.forEach(identityOwners::remove)
             ParsedSeriesResult(value = null, warning = ImportWarning(ImportWarningCode.INVALID_RECORD, location))
         }
     }
@@ -524,6 +525,7 @@ internal class TvTimeSourceParser @Inject constructor(private val zipGateway: Tv
         seasonNumber: Int,
         specialsSeason: Boolean,
         identityOwners: MutableMap<String, String>,
+        addedIdentityKeys: MutableList<String>,
         warnings: WarningCollector
     ): ImportedEpisodeHint? = try {
         val objectValue = value.asObjectOrInvalid()
@@ -544,7 +546,7 @@ internal class TvTimeSourceParser @Inject constructor(private val zipGateway: Tv
             tvdb?.let { add(ImportedSourceIdentity(ImportedIdentityNamespace.TVDB, it.toString())) }
         }
         val recordId = "$parentRecordId/season:$seasonNumber/episode:$number"
-        if (identities.isNotEmpty()) ensureUniqueIdentities(identityOwners, identities, recordId)
+        if (identities.isNotEmpty()) ensureUniqueIdentities(identityOwners, identities, recordId, addedIdentityKeys)
         val recordWarnings = buildList {
             if (rewatch > 0) add(ImportWarning(ImportWarningCode.UNSUPPORTED_FIELD, location, "rewatch_count"))
             if (watchedCount > 0) add(ImportWarning(ImportWarningCode.UNSUPPORTED_FIELD, location, "watched_count"))
@@ -629,7 +631,8 @@ internal class TvTimeSourceParser @Inject constructor(private val zipGateway: Tv
     private fun ensureUniqueIdentities(
         owners: MutableMap<String, String>,
         identities: List<ImportedSourceIdentity>,
-        owner: String
+        owner: String,
+        addedKeys: MutableList<String>
     ) {
         if (identities.map(ImportedSourceIdentity::key).toSet().size != identities.size) {
             fail(TvTimeParseFailureKind.DUPLICATE_IDENTITY)
@@ -640,6 +643,7 @@ internal class TvTimeSourceParser @Inject constructor(private val zipGateway: Tv
             if (previous != null && previous != owner) {
                 fail(TvTimeParseFailureKind.CONFLICTING_IDENTITY)
             }
+            if (previous == null) addedKeys += key
         }
     }
 

@@ -6,9 +6,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
@@ -91,7 +94,7 @@ internal fun SearchContent(
     onDismissLibraryError: () -> Unit = {}
 ) {
     Column(
-        modifier = modifier.fillMaxSize().padding(BingeeDimensions.screenPadding),
+        modifier = modifier.fillMaxSize().imePadding().padding(BingeeDimensions.screenPadding),
         verticalArrangement = Arrangement.spacedBy(BingeeDimensions.contentSpacing)
     ) {
         Text(
@@ -157,6 +160,7 @@ private fun LibraryActionError(error: AppError, onDismiss: () -> Unit) {
 @Composable
 private fun ConfigurationRequired(onOpenSettings: () -> Unit) {
     Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(BingeeDimensions.elementSpacing)
     ) {
@@ -240,7 +244,8 @@ private fun SearchBody(
             SearchContentState.Idle ->
                 EmptyState(
                     title = stringResource(R.string.search_idle_title),
-                    body = stringResource(R.string.search_idle_body)
+                    body = stringResource(R.string.search_idle_body),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
                 )
 
             SearchContentState.Loading ->
@@ -249,7 +254,8 @@ private fun SearchBody(
             SearchContentState.Empty ->
                 EmptyState(
                     title = stringResource(R.string.search_empty_title),
-                    body = stringResource(R.string.search_empty_body)
+                    body = stringResource(R.string.search_empty_body),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
                 )
 
             is SearchContentState.Error ->
@@ -278,6 +284,7 @@ private fun SearchBody(
 private fun InitialSearchError(error: AppError, onRetry: () -> Unit, onOpenSettings: () -> Unit) {
     val uiError = error.toUiError()
     Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(BingeeDimensions.elementSpacing)
     ) {
@@ -323,7 +330,7 @@ private fun SearchResults(
                 onOpenDetails = { onOpenDetails(result.externalRef, result.mediaType) }
             )
         }
-        item {
+        item(key = "next-page", contentType = "nextPage") {
             when (val next = content.nextPage) {
                 // Paging is a continuation of what the user already asked for, not the screen's call
                 // to action, so it stays below the per-result buttons in emphasis.

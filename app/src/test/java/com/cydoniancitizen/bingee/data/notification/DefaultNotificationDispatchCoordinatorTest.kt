@@ -39,6 +39,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DefaultNotificationDispatchCoordinatorTest {
+    private val generation = com.cydoniancitizen.bingee.data.importexport.RestoreGeneration()
     private val today = LocalDate.of(2026, 8, 4)
     private val clock = Clock.fixed(Instant.parse("2026-08-04T10:00:00Z"), ZoneOffset.UTC)
 
@@ -249,6 +250,39 @@ class DefaultNotificationDispatchCoordinatorTest {
         assertTrue(event.identity(0) in delivery.rows)
     }
 
+    @Test
+    fun mapperExceptionReleasesClaimWithoutMarkingDelivered() = runTest {
+        val event = event("mapper-fail", ReleaseEventType.MOVIE_RELEASE, today)
+        val preferences = FakePreferences(
+            ReleaseNotificationPreferences(enabled = true, leadTime = ReleaseNotificationLeadTime.SAME_DAY)
+        )
+        val capability = FakeCapability(NotificationCapabilityStatus.AVAILABLE)
+        val calendar = FakeCalendar(listOf(event))
+        val delivery = FakeDeliveryRepository()
+        val failingMapper = object : ReleaseNotificationContentMapper {
+            override fun map(event: ReleaseEvent, daysUntilEvent: Int): ReleaseNotificationContent {
+                error("boom")
+            }
+        }
+
+        val failed = coordinator(
+            preferences,
+            capability,
+            calendar,
+            delivery,
+            contentMapper = failingMapper
+        ).dispatch()
+        assertEquals(1, failed.failed)
+        assertTrue(failed.transientFailure)
+        assertFalse(event.identity(0) in delivery.rows)
+
+        val notifier = FakeNotifier()
+        val retry = coordinator(preferences, capability, calendar, delivery, notifier).dispatch()
+        assertEquals(1, retry.posted)
+        assertEquals(listOf("mapper-fail"), notifier.postedSubjects)
+        assertTrue(event.identity(0) in delivery.rows)
+    }
+
     private fun coordinator(
         preferences: FakePreferences,
         capability: FakeCapability,
@@ -265,7 +299,8 @@ class DefaultNotificationDispatchCoordinatorTest {
         contentMapper,
         notifier,
         dispatchClock,
-        TestCalendarDateSource(today)
+        TestCalendarDateSource(today),
+        generation
     )
 
     private fun event(subjectId: String, type: ReleaseEventType, date: LocalDate): ReleaseEvent {
@@ -380,13 +415,14 @@ class DefaultNotificationDispatchCoordinatorTest {
         override fun map(event: ReleaseEvent, daysUntilEvent: Int) = ReleaseNotificationContent("Fixture", "Fixture")
     }
 
-    private class FakeNotifier(private val failSubjects: Set<String> = emptySet()) : ReleaseNotifier {
+    private inner class FakeNotifier(private val failSubjects: Set<String> = emptySet()) : ReleaseNotifier {
         val postedSubjects = mutableListOf<String>()
         override fun post(
             event: ReleaseEvent,
             notificationId: Int,
             content: ReleaseNotificationContent
         ): AppResult<Unit> {
+            assertTrue(generation.restoreMutex.isLocked)
             postedSubjects += event.subject.externalId
             return if (event.subject.externalId in failSubjects) {
                 AppResult.Failure(AppError.NotificationDeliveryFailure)

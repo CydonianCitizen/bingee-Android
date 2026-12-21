@@ -149,7 +149,7 @@ class MediaDetailsStateMatrixTest(private val caseIndex: Int, private val caseNa
             status: ProductionStatus = ProductionStatus.RETURNING_SERIES
         ): MediaDetailsUiState {
             val cached = (base.content as DetailContentState.Content).cached
-            val progress = deriveSeriesProgress(seasons)
+            val progress = deriveSeriesProgress(seasons, hasProviderDetails = cached.fetchedAt != null)
             return base.copy(
                 content = DetailContentState.Content(
                     cached.copy(

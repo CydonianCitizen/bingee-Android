@@ -244,7 +244,7 @@ private fun NotificationsList(
         verticalArrangement = Arrangement.spacedBy(BingeeDimensions.contentSpacing)
     ) {
         groups.forEach { group ->
-            item(key = "header_${group.category}") {
+            item(key = "header_${group.category}", contentType = "header") {
                 Text(
                     text = group.category.headerText(),
                     style = MaterialTheme.typography.titleMedium,
@@ -257,7 +257,8 @@ private fun NotificationsList(
 
             items(
                 items = group.items,
-                key = { event -> event.stableKey }
+                key = { event -> event.stableKey },
+                contentType = { "notification" }
             ) { event ->
                 NotificationItemCard(
                     event = event,
@@ -266,7 +267,7 @@ private fun NotificationsList(
                 )
             }
         }
-        item {
+        item(key = "bottom-spacer", contentType = "spacer") {
             Spacer(modifier = Modifier.height(BingeeDimensions.screenPadding))
         }
     }

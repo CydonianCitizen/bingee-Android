@@ -11,6 +11,8 @@ import com.cydoniancitizen.bingee.core.model.releaseCalendarStartDate
 import com.cydoniancitizen.bingee.core.model.tmdbIdOrNull
 import com.cydoniancitizen.bingee.core.result.AppError
 import com.cydoniancitizen.bingee.core.result.AppResult
+import com.cydoniancitizen.bingee.data.importexport.RestoreGeneration
+import com.cydoniancitizen.bingee.data.importexport.RestoreIdentity
 import com.cydoniancitizen.bingee.domain.repository.BackgroundRefreshPlanner
 import com.cydoniancitizen.bingee.domain.repository.CalendarRefreshCoordinator
 import com.cydoniancitizen.bingee.domain.repository.LibraryRepository
@@ -39,7 +41,8 @@ internal class DefaultCalendarRefreshCoordinator @Inject constructor(
     private val credentialRepository: TmdbCredentialRepository,
     private val clock: Clock,
     private val dateSource: CalendarDateSource,
-    private val backgroundPlanner: BackgroundRefreshPlanner
+    private val backgroundPlanner: BackgroundRefreshPlanner,
+    private val restoreGeneration: RestoreGeneration = RestoreGeneration()
 ) : CalendarRefreshCoordinator {
     override suspend fun refresh(): CalendarRefreshSummary {
         val entries = when (val result = libraryRepository.observeEntries().first()) {
@@ -54,6 +57,8 @@ internal class DefaultCalendarRefreshCoordinator @Inject constructor(
         refresh(targets, background = true)
 
     private suspend fun refresh(targets: List<BackgroundRefreshTarget>, background: Boolean): CalendarRefreshSummary {
+        val startedGeneration = restoreGeneration.currentIdentity
+        if (startedGeneration.activeRestores > 0) return noWorkSummary()
         val distinct = targets.distinctBy { it.mediaRef to it.mediaType }
         val entries = if (background) distinct.take(BackgroundRefreshPlanner.TITLE_LIMIT) else distinct
         if (entries.isEmpty()) return noWorkSummary()
@@ -66,9 +71,13 @@ internal class DefaultCalendarRefreshCoordinator @Inject constructor(
                     while (true) {
                         val index = next.getAndIncrement()
                         if (index >= entries.size) break
+                        if (!restoreGeneration.isSameGeneration(startedGeneration)) {
+                            results[index] = RefreshCounts(skipped = 1)
+                            break
+                        }
                         if (index % 128 == 0) yield()
                         results[index] = try {
-                            refreshEntry(entries[index], tmdbAvailable, background)
+                            refreshEntry(entries[index], tmdbAvailable, background, startedGeneration)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Throwable) {
@@ -78,18 +87,21 @@ internal class DefaultCalendarRefreshCoordinator @Inject constructor(
                 }
             }.awaitAll()
             // Preserve target ordering when selecting the representative error.
-            results.fold(RefreshCounts()) { total, result -> total + checkNotNull(result) }
+            results.fold(RefreshCounts()) { total, result -> total + (result ?: RefreshCounts(skipped = 1)) }
         }
 
-        val finalized = if (counts.succeeded > 0) finalizeSuccessfulWrites(counts) else counts
+        if (!restoreGeneration.isSameGeneration(startedGeneration)) return noWorkSummary()
+        val finalized = if (counts.succeeded > 0) finalizeSuccessfulWrites(counts, startedGeneration) else counts
         return finalized.toSummary(entries.size)
     }
 
     private suspend fun refreshEntry(
         entry: BackgroundRefreshTarget,
         tmdbAvailable: Boolean,
-        background: Boolean
+        background: Boolean,
+        startedGeneration: RestoreIdentity
     ): RefreshCounts {
+        if (!restoreGeneration.isSameGeneration(startedGeneration)) return RefreshCounts(skipped = 1)
         val tmdbId = entry.mediaRef.tmdbIdOrNull() ?: return RefreshCounts(skipped = 1)
         if (!tmdbAvailable) return RefreshCounts(skipped = 1, error = AppError.Unauthorized)
         if (entry.mediaType == MediaType.MOVIE) {
@@ -99,6 +111,8 @@ internal class DefaultCalendarRefreshCoordinator @Inject constructor(
         val before = readSeasons(tmdbId)
         val details = detailsRepository.refreshDetails(tmdbId, MediaType.SERIES, force = true)
         var counts = details.toCounts()
+        if (!restoreGeneration.isSameGeneration(startedGeneration)) return counts
+        if (details is AppResult.Failure && before.none { it.season.externalRef != null }) return counts
         val after = if (details is AppResult.Success) readSeasons(tmdbId) else before
         val selected = selectRelevantSeasonNumbers(
             beforeRefresh = before,
@@ -114,6 +128,7 @@ internal class DefaultCalendarRefreshCoordinator @Inject constructor(
                     season.episodes.any { it.episode.airDate?.isBefore(today) != true }
             }.maxByOrNull { it.season.seasonNumber }
                 ?: candidates.filter { it.episodesFetchedAt == null }.maxByOrNull { it.season.seasonNumber }
+            if (!restoreGeneration.isSameGeneration(startedGeneration)) return counts
             when (
                 val result = backgroundPlanner.claimSeasons(
                     entry.mediaRef,
@@ -128,6 +143,7 @@ internal class DefaultCalendarRefreshCoordinator @Inject constructor(
             selected
         }
         batch.forEach { seasonNumber ->
+            if (!restoreGeneration.isSameGeneration(startedGeneration)) return counts
             counts += seriesRepository.refreshSeason(tmdbId, seasonNumber, force = true).toCounts()
         }
         return counts
@@ -139,9 +155,14 @@ internal class DefaultCalendarRefreshCoordinator @Inject constructor(
             is AppResult.Failure -> emptyList()
         }
 
-    private suspend fun finalizeSuccessfulWrites(counts: RefreshCounts): RefreshCounts {
+    private suspend fun finalizeSuccessfulWrites(
+        counts: RefreshCounts,
+        startedGeneration: RestoreIdentity
+    ): RefreshCounts {
+        if (!restoreGeneration.isSameGeneration(startedGeneration)) return counts
         val backfill = calendarRepository.backfill()
         if (backfill is AppResult.Failure) return counts + RefreshCounts(failed = 1, error = backfill.error)
+        if (!restoreGeneration.isSameGeneration(startedGeneration)) return counts
         val state = calendarRepository.markRefreshSuccessful(clock.instant())
         return if (state is AppResult.Failure) {
             counts + RefreshCounts(failed = 1, error = state.error)
@@ -196,6 +217,7 @@ internal fun selectRelevantSeasonNumbers(
 
 private fun TmdbCredentialStatus.canRefresh(): Boolean = when (this) {
     TmdbCredentialStatus.Valid -> true
+    is TmdbCredentialStatus.Validating -> hasStoredCredential
     is TmdbCredentialStatus.TemporarilyUnverifiable -> hasStoredCredential
     else -> false
 }

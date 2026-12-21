@@ -55,7 +55,7 @@ data class HistoryItem(
     val cursor: HistoryCursor get() = HistoryCursor(day, if (mediaType == MediaType.MOVIE) 0 else 1, mediaId)
     val key: String get() = "$day:${mediaType.name}:$mediaId"
 }
-data class HistoryEpisode(val id: Long, val season: Int, val number: Int, val title: String) {
+data class HistoryEpisode(val id: Long, val season: Int, val number: Int, val title: String?) {
     val cursor: HistoryEpisodeCursor get() = HistoryEpisodeCursor(season, number, id)
 }
 data class HistoryPage(

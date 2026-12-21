@@ -43,6 +43,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
@@ -129,7 +130,7 @@ internal fun YourBingeeContent(
                 ),
                 verticalArrangement = Arrangement.spacedBy(32.dp)
             ) {
-                item {
+                item(key = "watching", contentType = "watching") {
                     WatchingSection(
                         items = state.watching,
                         onOpenDetails = onOpenDetails,
@@ -137,14 +138,14 @@ internal fun YourBingeeContent(
                         onNavigateToSearch = onNavigateToSearch
                     )
                 }
-                item {
+                item(key = "collection", contentType = "collection") {
                     CollectionSection(
                         counts = state.collectionCounts,
                         onOpenCollection = onOpenCollection,
                         onOpenHistory = onOpenHistory
                     )
                 }
-                item {
+                item(key = "favorites", contentType = "favorites") {
                     FavoritesSection(
                         items = state.favorites,
                         onOpenDetails = onOpenDetails,
@@ -152,7 +153,7 @@ internal fun YourBingeeContent(
                         onNavigateToSearch = onNavigateToSearch
                     )
                 }
-                item {
+                item(key = "statistics", contentType = "statistics") {
                     StatisticsSection(
                         state = state,
                         onOpenStatistics = onOpenStatistics,
@@ -249,13 +250,16 @@ private fun StatisticsMediaBlock(
                 label = watchedLabel,
                 modifier = Modifier.weight(1f)
             )
+            val formatted = formatViewingDuration(
+                totalMinutes = watchTime,
+                isIncomplete = watchTimeIncomplete,
+                labels = durationLabels,
+                unavailableLabel = stringResource(R.string.statistics_watch_time_unavailable)
+            )
             StatisticsMetric(
-                value = if (watchTimeIncomplete) {
-                    stringResource(R.string.statistics_watch_time_unavailable)
-                } else {
-                    formatViewingDuration(watchTime, durationLabels)
-                },
+                value = formatted.text,
                 label = stringResource(R.string.profile_statistics_watch_time),
+                note = if (formatted.isPartial) stringResource(R.string.statistics_watch_time_partial) else null,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -277,7 +281,7 @@ private fun StatisticsMediaBlock(
 }
 
 @Composable
-private fun StatisticsMetric(value: String, label: String, modifier: Modifier = Modifier) {
+private fun StatisticsMetric(value: String, label: String, modifier: Modifier = Modifier, note: String? = null) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
             text = value,
@@ -289,6 +293,13 @@ private fun StatisticsMetric(value: String, label: String, modifier: Modifier = 
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        if (note != null) {
+            Text(
+                text = note,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
@@ -583,7 +594,8 @@ private fun WatchingPosterItem(item: ContinueWatchingItem, onClick: (() -> Unit)
             modifier = Modifier
                 .fillMaxWidth()
                 .height(4.dp)
-                .clip(RoundedCornerShape(2.dp)),
+                .clip(RoundedCornerShape(2.dp))
+                .clearAndSetSemantics {},
             color = progressingColor(),
             trackColor = MaterialTheme.colorScheme.surfaceVariant
         )

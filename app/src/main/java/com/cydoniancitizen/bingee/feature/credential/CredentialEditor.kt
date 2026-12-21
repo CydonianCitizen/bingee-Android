@@ -1,5 +1,7 @@
 package com.cydoniancitizen.bingee.feature.credential
 
+import android.view.WindowManager.LayoutParams.FLAG_SECURE
+import androidx.activity.compose.LocalActivity
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,6 +16,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,11 +24,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.cydoniancitizen.bingee.R
 import com.cydoniancitizen.bingee.core.credential.TmdbCredentialInputStatus
 import com.cydoniancitizen.bingee.core.credential.TmdbCredentialStatus
@@ -48,6 +55,24 @@ internal fun CredentialEditor(
     var input by remember { mutableStateOf("") }
     var revealed by remember { mutableStateOf(false) }
     val isSubmitting = credentialStatus is TmdbCredentialStatus.Validating
+    val window = LocalActivity.current?.window
+
+    DisposableEffect(window) {
+        if (window == null || (window.attributes.flags and FLAG_SECURE) != 0) {
+            onDispose {}
+        } else {
+            window.addFlags(FLAG_SECURE)
+            onDispose { window.clearFlags(FLAG_SECURE) }
+        }
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { revealed = false }
+
+    LaunchedEffect(Unit) {
+        if (input.isEmpty() && inputStatus != TmdbCredentialInputStatus.EMPTY) {
+            onInputChanged("")
+        }
+    }
 
     LaunchedEffect(credentialStatus) {
         if (credentialStatus == TmdbCredentialStatus.Valid) {
@@ -98,7 +123,11 @@ internal fun CredentialEditor(
                 }
             },
             singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                autoCorrectEnabled = false,
+                imeAction = ImeAction.Done
+            ),
             keyboardActions = KeyboardActions(onDone = { onSubmit(input) })
         )
         Row(horizontalArrangement = Arrangement.spacedBy(BingeeDimensions.elementSpacing)) {
@@ -110,7 +139,10 @@ internal fun CredentialEditor(
                     !isSubmitting
             ) {
                 if (isSubmitting) {
-                    CircularProgressIndicator()
+                    val validatingLabel = stringResource(R.string.credential_status_validating)
+                    CircularProgressIndicator(
+                        modifier = Modifier.semantics { contentDescription = validatingLabel }
+                    )
                 } else {
                     Text(stringResource(R.string.credential_validate))
                 }

@@ -23,7 +23,6 @@ import com.cydoniancitizen.bingee.MainActivity
 import com.cydoniancitizen.bingee.R
 import com.cydoniancitizen.bingee.core.model.MediaSource
 import com.cydoniancitizen.bingee.core.model.MediaType
-import com.cydoniancitizen.bingee.data.library.local.ALL_MIGRATIONS
 import com.cydoniancitizen.bingee.data.library.local.BingeeDatabase
 import com.cydoniancitizen.bingee.data.library.local.MediaDetailsEntity
 import com.cydoniancitizen.bingee.data.library.local.MediaEntity
@@ -48,8 +47,7 @@ class HistoryNavigationTest {
 
     @Before fun seed() = runBlocking {
         context.bingeePreferences.edit { it[booleanPreferencesKey("onboarding_complete")] = true }
-        db = Room.databaseBuilder(context, BingeeDatabase::class.java, BingeeDatabase.DATABASE_NAME)
-            .addMigrations(*ALL_MIGRATIONS).build()
+        db = Room.databaseBuilder(context, BingeeDatabase::class.java, BingeeDatabase.DATABASE_NAME).build()
         val now = Instant.now()
         for (index in 1..23) {
             val ref = (99130000 + index).toString()

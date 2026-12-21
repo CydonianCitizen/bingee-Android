@@ -6,9 +6,10 @@ import com.cydoniancitizen.bingee.core.model.ExternalMediaRef
 import com.cydoniancitizen.bingee.core.model.LibraryProgress
 import com.cydoniancitizen.bingee.core.model.MediaType
 import com.cydoniancitizen.bingee.core.model.ProductionStatus
+import com.cydoniancitizen.bingee.core.model.SeriesMetadataState
 import com.cydoniancitizen.bingee.core.model.SeriesTrackingState
 import com.cydoniancitizen.bingee.core.model.TrackedEpisode
-import com.cydoniancitizen.bingee.core.model.hasSufficientEpisodeCoverage
+import com.cydoniancitizen.bingee.core.model.deriveSeriesProgress
 import com.cydoniancitizen.bingee.core.model.resolveSeriesTrackingState
 import com.cydoniancitizen.bingee.domain.policy.ContinueWatchingPolicy
 
@@ -30,21 +31,32 @@ internal data class DetailSeriesSummary(
 )
 
 internal fun MediaDetailsUiState.seriesPersonalSummary(): DetailSeriesSummary? {
-    val details = (content as? DetailContentState.Content)?.cached?.details ?: return null
+    val cached = (content as? DetailContentState.Content)?.cached ?: return null
+    val details = cached.details
     if (details.mediaType != MediaType.SERIES || isInLibrary == null) return null
     val ready = series.content as? SeriesContentState.Ready ?: return null
+    val effectiveProgress = deriveSeriesProgress(
+        seasons = ready.seasons,
+        hasExplicitCompletion = seriesCompletedAt != null,
+        hasProviderDetails = cached.fetchedAt != null
+    )
     val projected = (libraryProgress as? LibraryProgress.Series)?.progress
     // Independent Room observations can arrive in either order; wait for matching progress facts.
     if (projected != null && projected.copy(
             watchedDate = null,
             lastWatchedAt = null,
-            nextEpisode = null
-        ) != ready.progress
+            nextEpisode = null,
+            hasExplicitCompletion = if (effectiveProgress.metadataState == SeriesMetadataState.MISSING) {
+                projected.hasExplicitCompletion
+            } else {
+                effectiveProgress.hasExplicitCompletion
+            }
+        ) != effectiveProgress
     ) {
         return null
     }
     val regular = ready.seasons.filter { it.season.seasonNumber > 0 }
-    val relationship = resolveSeriesTrackingState(isInLibrary, ready.progress, isAbandoned)
+    val relationship = resolveSeriesTrackingState(isInLibrary, effectiveProgress, isAbandoned)
     val label = when (relationship) {
         null -> DetailSeriesLabel.OUTSIDE_COLLECTION
         SeriesTrackingState.WATCH_LATER -> DetailSeriesLabel.WATCH_LATER
@@ -69,7 +81,7 @@ internal fun MediaDetailsUiState.seriesPersonalSummary(): DetailSeriesSummary? {
         mediaType = details.mediaType,
         title = details.title,
         posterUrl = details.posterUrl,
-        progress = ready.progress,
+        progress = effectiveProgress,
         nextEpisode = position,
         updatedAt = null,
         isAbandoned = isAbandoned,
@@ -97,9 +109,11 @@ internal fun MediaDetailsUiState.seriesPersonalSummary(): DetailSeriesSummary? {
     }
     return DetailSeriesSummary(
         label = label,
-        incompleteMetadata = regular.isEmpty() || regular.any { !it.hasSufficientEpisodeCoverage() },
+        incompleteMetadata = effectiveProgress.metadataState != SeriesMetadataState.COMPLETE,
         nextEpisode = next,
-        canEditCompletionDate = ready.progress.isComplete && projected?.isComplete == true && seriesCompletedAt != null
+        canEditCompletionDate = effectiveProgress.isComplete &&
+            projected?.isComplete == true &&
+            seriesCompletedAt != null
     )
 }
 
@@ -109,7 +123,7 @@ internal fun seriesEpisodeItemOffset(state: SeriesDetailUiState, target: Externa
     var offset = 1
     for (season in ready.seasons.filter { it.season.seasonNumber > 0 }) {
         offset++
-        if (season.season.externalRef in state.expandedSeasons) {
+        if (season.season.seasonNumber in state.expandedSeasons) {
             val episodeIndex = season.episodes.indexOfFirst { it.episode.externalRef == target }
             if (episodeIndex >= 0) return offset + episodeIndex
             offset += season.episodes.size

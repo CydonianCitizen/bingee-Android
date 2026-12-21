@@ -273,10 +273,10 @@ class SeriesAndProgressDaoTest {
     }
 
     @Test
-    fun replacingProviderIdReleasesOldKeysAndKeepsLocalProgress() = runBlocking {
+    fun renumberedEpisodeKeepsLocalIdAndProgressWhileNewEpisodeStartsUnwatched() = runBlocking {
         storeRegularEpisodes()
         progressDao.markEpisodeWatched(MediaSource.TMDB, "101", today, now)
-        val original = storedSeason("11").episodes.first().episode.localEpisodeId
+        val original = storedSeason("11").episodes.first { it.episode.externalId == "101" }.episode.localEpisodeId
         val result = seriesDao.storeSeasonEpisodes(
             MediaSource.TMDB,
             "100",
@@ -286,10 +286,364 @@ class SeriesAndProgressDaoTest {
         )
         assertEquals(2, result.episodes.size)
         val rows = storedSeason("11").episodes
-        assertEquals(original, rows.first { it.episode.externalId == "replacement" }.episode.localEpisodeId)
-        assertEquals(now, rows.first { it.episode.externalId == "replacement" }.progress?.watchedAt)
-        assertEquals("Latest", rows.first { it.episode.externalId == "replacement" }.episode.title)
-        assertNull(rows.first { it.episode.externalId == "101" }.progress)
+        val moved = rows.first { it.episode.externalId == "101" }
+        val replacement = rows.first { it.episode.externalId == "replacement" }
+        assertEquals(original, moved.episode.localEpisodeId)
+        assertEquals(4, moved.episode.episodeNumber)
+        assertEquals(now, moved.progress?.watchedAt)
+        assertTrue(replacement.episode.localEpisodeId != original)
+        assertEquals(1, replacement.episode.episodeNumber)
+        assertEquals("Latest", replacement.episode.title)
+        assertNull(replacement.progress)
+    }
+
+    @Test
+    fun swappedEpisodeNumbersPreserveBothLocalIdsAndProgress() = runBlocking {
+        storeRegularEpisodes()
+        val t1 = now.minusSeconds(120)
+        val t2 = now.minusSeconds(60)
+        progressDao.markEpisodeWatched(MediaSource.TMDB, "101", today, t1)
+        progressDao.markEpisodeWatched(MediaSource.TMDB, "102", today, t2)
+        val before = storedSeason("11").episodes.associate { it.episode.externalId to it.episode.localEpisodeId }
+
+        seriesDao.storeSeasonEpisodes(
+            MediaSource.TMDB,
+            "100",
+            season("11", 1),
+            listOf(
+                episode("101", 2, title = "Moved Second"),
+                episode("102", 1, title = "Moved First"),
+                episode("103", 3, airDate = today.plusDays(1))
+            ),
+            now.plusSeconds(60)
+        )
+
+        val rows = storedSeason("11").episodes.associateBy { it.episode.externalId }
+        assertEquals(before.getValue("101"), rows.getValue("101").episode.localEpisodeId)
+        assertEquals(2, rows.getValue("101").episode.episodeNumber)
+        assertEquals(t1, rows.getValue("101").progress?.watchedAt)
+        assertEquals(before.getValue("102"), rows.getValue("102").episode.localEpisodeId)
+        assertEquals(1, rows.getValue("102").episode.episodeNumber)
+        assertEquals(t2, rows.getValue("102").progress?.watchedAt)
+    }
+
+    @Test
+    fun episodeMovedAcrossSeasonsAndSpecialsPreservesLocalIdAndProgress() = runBlocking {
+        storeRegularEpisodes()
+        val watchedAt = now.minusSeconds(300)
+        progressDao.markEpisodeWatched(MediaSource.TMDB, "101", today, watchedAt)
+        val originalId = storedSeason("11").episodes.first { it.episode.externalId == "101" }.episode.localEpisodeId
+
+        // Move verified TMDB episode 101 from Season 1 to Season 2 #1.
+        seriesDao.storeSeasonEpisodes(
+            MediaSource.TMDB,
+            "100",
+            season("12", 2).copy(episodeCount = 1),
+            listOf(episode("101", 1, title = "Relocated to S2")),
+            now.plusSeconds(60)
+        )
+        val season2Row = storedSeason("12").episodes.single()
+        assertEquals(originalId, season2Row.episode.localEpisodeId)
+        assertEquals(watchedAt, season2Row.progress?.watchedAt)
+        assertFalse(storedSeason("11").episodes.any { it.episode.externalId == "101" })
+
+        // Move verified TMDB episode 101 from Season 2 into Season 0 Specials #1.
+        seriesDao.storeSeasonEpisodes(
+            MediaSource.TMDB,
+            "100",
+            season("10", 0).copy(episodeCount = 1),
+            listOf(episode("101", 1, title = "Relocated Special")),
+            now.plusSeconds(120)
+        )
+        val specialRow = storedSeason("10").episodes.single()
+        assertEquals(originalId, specialRow.episode.localEpisodeId)
+        assertEquals(watchedAt, specialRow.progress?.watchedAt)
+        assertTrue(storedSeason("12").episodes.isEmpty())
+    }
+
+    @Test
+    fun episodeIdentityConflictsRejectTransferAndPreserveWatchedProgress() = runBlocking {
+        storeRegularEpisodes()
+        val watchedAt = now.minusSeconds(600)
+        progressDao.markEpisodeWatched(MediaSource.TMDB, "101", today, watchedAt)
+        val originalId = storedSeason("11").episodes.first { it.episode.externalId == "101" }.episode.localEpisodeId
+
+        // Ambiguous replacement of a watched episode at #1 without relocating 101 must fail and keep 101 untouched.
+        var rejectedWatchedConflict = false
+        try {
+            seriesDao.storeSeasonEpisodes(
+                MediaSource.TMDB,
+                "100",
+                season("11", 1),
+                listOf(episode("999", 1, title = "Different Episode")),
+                now.plusSeconds(60)
+            )
+        } catch (_: IllegalStateException) {
+            rejectedWatchedConflict = true
+        }
+        assertTrue(rejectedWatchedConflict)
+        val afterConflict = storedSeason("11").episodes.first { it.episode.externalId == "101" }
+        assertEquals(originalId, afterConflict.episode.localEpisodeId)
+        assertEquals(watchedAt, afterConflict.progress?.watchedAt)
+        assertFalse(storedSeason("11").episodes.any { it.episode.externalId == "999" })
+
+        // Another series trying to claim episode 101 must be rejected.
+        addMedia("300", MediaType.SERIES, "Other Series")
+        var rejectedCrossSeries = false
+        try {
+            seriesDao.storeSeasonEpisodes(
+                MediaSource.TMDB,
+                "300",
+                season("31", 1),
+                listOf(episode("101", 1)),
+                now.plusSeconds(60)
+            )
+        } catch (_: IllegalStateException) {
+            rejectedCrossSeries = true
+        }
+        assertTrue(rejectedCrossSeries)
+        assertEquals(
+            originalId,
+            storedSeason("11").episodes.first {
+                it.episode.externalId == "101"
+            }.episode.localEpisodeId
+        )
+
+        // An unwatched stale cached episode (#2) may be cleanly replaced without touching watched #1.
+        seriesDao.storeSeasonEpisodes(
+            MediaSource.TMDB,
+            "100",
+            season("11", 1),
+            listOf(episode("101", 1), episode("998", 2, title = "Replacement Unwatched")),
+            now.plusSeconds(120)
+        )
+        val afterReplace = storedSeason("11").episodes.associateBy { it.episode.externalId }
+        assertEquals(watchedAt, afterReplace.getValue("101").progress?.watchedAt)
+        assertNull(afterReplace.getValue("998").progress)
+    }
+
+    @Test
+    fun stubSeasonsWithoutRemoteIdAndEpisodesWithoutTitleHydrateInPlaceAndKeepSharedTmdbIdIsolated() = runBlocking {
+        val snapshotDao = database.portableSnapshotDao()
+        // Movie and Series sharing TMDB ID "42" with year-only stub metadata (no media_details, no release_date).
+        val movieId = snapshotDao.insertMedia(
+            MediaEntity(
+                mediaType = MediaType.MOVIE,
+                title = "Shared Movie",
+                originalTitle = null,
+                overview = null,
+                posterUrl = null,
+                releaseDate = null,
+                releaseYear = 2010,
+                createdAt = Instant.EPOCH,
+                metadataUpdatedAt = Instant.EPOCH
+            )
+        )
+        snapshotDao.insertExternalRef(ExternalRefEntity(movieId, MediaSource.TMDB, MediaType.MOVIE, "42"))
+        snapshotDao.insertMembership(LibraryMembershipEntity(movieId, now))
+        snapshotDao.insertMovieProgress(MovieWatchProgressEntity(movieId, now))
+
+        val seriesId = snapshotDao.insertMedia(
+            MediaEntity(
+                mediaType = MediaType.SERIES,
+                title = "Shared Series",
+                originalTitle = null,
+                overview = null,
+                posterUrl = null,
+                releaseDate = null,
+                releaseYear = 2019,
+                createdAt = Instant.EPOCH,
+                metadataUpdatedAt = Instant.EPOCH
+            )
+        )
+        snapshotDao.insertExternalRef(ExternalRefEntity(seriesId, MediaSource.TMDB, MediaType.SERIES, "42"))
+        snapshotDao.insertMembership(LibraryMembershipEntity(seriesId, now))
+
+        // Multiple stub seasons with NULL external_id (including Season 0 specials) and title-less episodes.
+        val stubSpecialSeasonId = snapshotDao.insertSeason(
+            SeasonEntity(
+                localMediaId = seriesId,
+                source = MediaSource.TMDB,
+                externalId = null,
+                seasonNumber = 0,
+                name = null,
+                overview = null,
+                posterUrl = null,
+                airDate = null,
+                episodeCount = 0,
+                metadataUpdatedAt = Instant.EPOCH,
+                episodesFetchedAt = null
+            )
+        )
+        val stubRegularSeasonId = snapshotDao.insertSeason(
+            SeasonEntity(
+                localMediaId = seriesId,
+                source = MediaSource.TMDB,
+                externalId = null,
+                seasonNumber = 1,
+                name = null,
+                overview = null,
+                posterUrl = null,
+                airDate = null,
+                episodeCount = 0,
+                metadataUpdatedAt = Instant.EPOCH,
+                episodesFetchedAt = null
+            )
+        )
+        val specialEpId = snapshotDao.insertEpisode(
+            EpisodeEntity(
+                localSeasonId = stubSpecialSeasonId,
+                source = MediaSource.TMDB,
+                externalId = "42001",
+                episodeNumber = 1,
+                title = null,
+                overview = null,
+                airDate = null,
+                runtimeMinutes = null,
+                stillUrl = null,
+                metadataUpdatedAt = Instant.EPOCH
+            )
+        )
+        val regularEpId = snapshotDao.insertEpisode(
+            EpisodeEntity(
+                localSeasonId = stubRegularSeasonId,
+                source = MediaSource.TMDB,
+                externalId = "42002",
+                episodeNumber = 1,
+                title = null,
+                overview = null,
+                airDate = null,
+                runtimeMinutes = null,
+                stillUrl = null,
+                metadataUpdatedAt = Instant.EPOCH
+            )
+        )
+        snapshotDao.insertEpisodeProgress(EpisodeWatchProgressEntity(specialEpId, now.minusSeconds(120)))
+        snapshotDao.insertEpisodeProgress(EpisodeWatchProgressEntity(regularEpId, now.minusSeconds(60)))
+
+        // Backfill release events must tolerate stub seasons with NULL external_id and release_date == NULL.
+        database.releaseEventDao().backfill(now)
+
+        val repo = DefaultLibraryRepository(
+            libraryDao,
+            progressDao,
+            database.ratingDao(),
+            Clock.fixed(now, ZoneOffset.UTC),
+            dateSource,
+            Dispatchers.Default,
+            historyDatabase = database
+        )
+        val entries = (repo.observeEntries().first() as AppResult.Success).value
+        val movieEntry = entries.single { it.mediaRef.externalId == "42" && it.mediaType == MediaType.MOVIE }
+        val seriesEntry = entries.single { it.mediaRef.externalId == "42" && it.mediaType == MediaType.SERIES }
+        assertNull(movieEntry.releaseDate)
+        assertEquals(2010, movieEntry.releaseYear)
+        assertNull(seriesEntry.releaseDate)
+        assertEquals(2019, seriesEntry.releaseYear)
+        // Stub season without explicit series completion must stay WATCHING, not WATCHED.
+        assertEquals(SeriesTrackingState.WATCHING, seriesEntry.serialState)
+
+        // Hydrate stub Season 1 via TMDB metadata -> must update in place preserving IDs and progress.
+        seriesDao.storeSeasonEpisodes(
+            MediaSource.TMDB,
+            "42",
+            season("5001", 1).copy(episodeCount = 2),
+            listOf(episode("42002", 1, title = "Hydrated Pilot"), episode("42003", 2, title = "Episode Two")),
+            now.plusSeconds(60)
+        )
+        val hydratedSeasons = seriesDao.observeSeriesSeasons(MediaSource.TMDB, "42").first()
+        val hydratedS1 = hydratedSeasons.single { it.season.seasonNumber == 1 }
+        assertEquals(stubRegularSeasonId, hydratedS1.season.localSeasonId)
+        assertEquals("5001", hydratedS1.season.externalId)
+        val hydratedEp1 = hydratedS1.episodes.first { it.episode.externalId == "42002" }
+        assertEquals(regularEpId, hydratedEp1.episode.localEpisodeId)
+        assertEquals("Hydrated Pilot", hydratedEp1.episode.title)
+        assertEquals(now.minusSeconds(60), hydratedEp1.progress?.watchedAt)
+        val untouchedSpecial = hydratedSeasons.single { it.season.seasonNumber == 0 }
+        assertNull(untouchedSpecial.season.externalId)
+        assertEquals(now.minusSeconds(120), untouchedSpecial.episodes.single().progress?.watchedAt)
+    }
+
+    @Test
+    fun explicitSeriesCompletionRemainsRecognizableBeforeMetadataRecovery() = runBlocking {
+        val snapshotDao = database.portableSnapshotDao()
+        val seriesId = snapshotDao.insertMedia(
+            MediaEntity(
+                mediaType = MediaType.SERIES,
+                title = "Completed Stub Series",
+                originalTitle = null,
+                overview = null,
+                posterUrl = null,
+                releaseDate = null,
+                releaseYear = 2022,
+                createdAt = Instant.EPOCH,
+                metadataUpdatedAt = Instant.EPOCH
+            )
+        )
+        snapshotDao.insertExternalRef(ExternalRefEntity(seriesId, MediaSource.TMDB, MediaType.SERIES, "777"))
+        snapshotDao.insertMembership(LibraryMembershipEntity(seriesId, now))
+        val stubSeasonId = snapshotDao.insertSeason(
+            SeasonEntity(
+                localMediaId = seriesId,
+                source = MediaSource.TMDB,
+                externalId = null,
+                seasonNumber = 1,
+                name = null,
+                overview = null,
+                posterUrl = null,
+                airDate = null,
+                episodeCount = 0,
+                metadataUpdatedAt = Instant.EPOCH,
+                episodesFetchedAt = null
+            )
+        )
+        val epId = snapshotDao.insertEpisode(
+            EpisodeEntity(
+                localSeasonId = stubSeasonId,
+                source = MediaSource.TMDB,
+                externalId = "77701",
+                episodeNumber = 1,
+                title = null,
+                overview = null,
+                airDate = null,
+                runtimeMinutes = null,
+                stillUrl = null,
+                metadataUpdatedAt = Instant.EPOCH
+            )
+        )
+        snapshotDao.insertEpisodeProgress(EpisodeWatchProgressEntity(epId, now.minusSeconds(60)))
+        val manualDate = today.minusDays(5)
+        snapshotDao.insertSeriesProgress(SeriesWatchProgressEntity(seriesId, manualDate, now))
+
+        val repo = DefaultLibraryRepository(
+            libraryDao,
+            progressDao,
+            database.ratingDao(),
+            Clock.fixed(now, ZoneOffset.UTC),
+            dateSource,
+            Dispatchers.Default,
+            historyDatabase = database
+        )
+        val entry = (repo.observeEntries().first() as AppResult.Success).value
+            .single { it.mediaRef.externalId == "777" }
+        assertEquals(SeriesTrackingState.WATCHED, entry.serialState)
+        assertEquals(manualDate, entry.watchedDate)
+        val progress = (entry.progress as com.cydoniancitizen.bingee.core.model.LibraryProgress.Series).progress
+        assertEquals(com.cydoniancitizen.bingee.core.model.SeriesMetadataState.MISSING, progress.metadataState)
+        assertTrue(progress.hasExplicitCompletion)
+        assertTrue(progress.isComplete)
+
+        val personalViewing = (repo.observePersonalViewing().first() as AppResult.Success).value
+            .single { it.mediaRef.externalId == "777" }
+        assertTrue(personalViewing.isCompletedTitle)
+        assertEquals(2022, personalViewing.releaseYear)
+
+        // Editing completion date remains allowed while explicitly completed with missing metadata.
+        val updatedDate = today.minusDays(2)
+        assertEquals(
+            ProgressWriteOutcome.SUCCESS,
+            progressDao.setMediaWatchedDate(MediaSource.TMDB, MediaType.SERIES, "777", updatedDate, now, today)
+        )
     }
 
     @Test
@@ -369,6 +723,64 @@ class SeriesAndProgressDaoTest {
 
         assertTrue(result is AppResult.Success)
         assertTrue((result as AppResult.Success).value.isEmpty())
+    }
+
+    @Test
+    fun undoRequiresTheWinningInsertEvenWhenConcurrentWritesShareATimestamp() = runBlocking {
+        storeRegularEpisodes()
+        val start = CompletableDeferred<Unit>()
+        val writers = listOf("home", null).map { token ->
+            async(Dispatchers.IO) {
+                start.await()
+                progressDao.markEpisodeWatched(MediaSource.TMDB, "101", today, now, token)
+            }
+        }
+        start.complete(Unit)
+        val outcomes = writers.map { it.await() }
+        assertEquals(setOf(ProgressWriteOutcome.SUCCESS, ProgressWriteOutcome.UNCHANGED), outcomes.toSet())
+        val homeWon = outcomes.first() == ProgressWriteOutcome.SUCCESS
+        assertEquals(outcomes.first(), progressDao.undoEpisodeWatch(MediaSource.TMDB, "101", "home"))
+        assertEquals(if (homeWon) null else now, storedSeason("11").episodes.first().progress?.watchedAt)
+        assertEquals(ProgressWriteOutcome.UNCHANGED, progressDao.undoEpisodeWatch(MediaSource.TMDB, "101", "home"))
+    }
+
+    @Test
+    fun editedOrRecreatedWatchRejectsOldUndoEvenWithOriginalTimestamp() = runBlocking {
+        storeRegularEpisodes()
+        val source = MediaSource.TMDB
+        progressDao.markEpisodeWatched(source, "101", today, now)
+        progressDao.markEpisodeWatched(source, "102", today, now, "first")
+        val edited = today.minusDays(1)
+        assertEquals(
+            ProgressWriteOutcome.SUCCESS,
+            progressDao.setEpisodeWatchedDate(source, "102", edited, now, today, ZoneOffset.UTC)
+        )
+        assertEquals(
+            ProgressWriteOutcome.SUCCESS,
+            progressDao.setEpisodeWatchedDate(source, "102", today, now.minusSeconds(86400), today, ZoneOffset.UTC)
+        )
+        assertEquals(ProgressWriteOutcome.UNCHANGED, progressDao.undoEpisodeWatch(source, "102", "first"))
+        assertEquals(now, storedSeason("11").episodes[1].progress?.watchedAt)
+        progressDao.markEpisodeUnwatched(source, "102")
+        progressDao.markEpisodeWatched(source, "102", today, now, "second")
+        assertEquals(ProgressWriteOutcome.UNCHANGED, progressDao.undoEpisodeWatch(source, "102", "first"))
+        assertEquals(now, storedSeason("11").episodes[1].progress?.watchedAt)
+        assertEquals(1, database.portableSnapshotDao().readSnapshot().seriesProgress.size)
+        assertEquals(ProgressWriteOutcome.SUCCESS, progressDao.undoEpisodeWatch(source, "102", "second"))
+        assertEquals(ProgressWriteOutcome.UNCHANGED, progressDao.undoEpisodeWatch(source, "102", "second"))
+        assertNull(storedSeason("11").episodes[1].progress)
+    }
+
+    @Test
+    fun widgetInsertBeforeHomeKeepsItsWatchAndCompletion() = runBlocking {
+        storeRegularEpisodes()
+        val source = MediaSource.TMDB
+        progressDao.markEpisodeWatched(source, "101", today, now)
+        progressDao.markEpisodeWatched(source, "102", today, now)
+        assertEquals(ProgressWriteOutcome.UNCHANGED, progressDao.markEpisodeWatched(source, "102", today, now, "home"))
+        assertEquals(ProgressWriteOutcome.UNCHANGED, progressDao.undoEpisodeWatch(source, "102", "home"))
+        assertEquals(now, storedSeason("11").episodes[1].progress?.watchedAt)
+        assertEquals(1, database.portableSnapshotDao().readSnapshot().seriesProgress.size)
     }
 
     @Test

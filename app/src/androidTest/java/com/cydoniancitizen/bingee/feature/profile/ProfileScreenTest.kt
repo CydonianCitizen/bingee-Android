@@ -8,16 +8,21 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
 import com.cydoniancitizen.bingee.R
 import com.cydoniancitizen.bingee.core.designsystem.theme.BingeeTheme
@@ -33,6 +38,7 @@ import com.cydoniancitizen.bingee.data.settings.ProfileCategory
 import com.cydoniancitizen.bingee.data.settings.ProfileCollection
 import com.cydoniancitizen.bingee.data.settings.ProfileDisplayModes
 import com.cydoniancitizen.bingee.data.settings.ProfileViewMode
+import com.cydoniancitizen.bingee.domain.model.WatchedStatistics
 import com.cydoniancitizen.bingee.testutil.TestLocaleRule
 import com.cydoniancitizen.bingee.testutil.localizedTestContext
 import java.time.Instant
@@ -292,6 +298,7 @@ class ProfileScreenTest {
     fun listViewDisplaysItemAndSupportsActions() {
         val detailsOpened = AtomicBoolean(false)
         val itemRemoved = AtomicBoolean(false)
+        val dateWrites = mutableListOf<LocalDate?>()
         val testEntry = LibraryEntry(
             mediaRef = ExternalMediaRef(MediaSource.TMDB, "200"),
             mediaType = MediaType.MOVIE,
@@ -318,12 +325,17 @@ class ProfileScreenTest {
                     onOpenSettings = {},
                     onOpenDetails = { _, _ -> detailsOpened.set(true) },
                     onNavigateToSearch = {},
-                    onDismissActionError = {}
+                    onDismissActionError = {},
+                    onSetWatchedDate = { _, date -> dateWrites.add(date) }
                 )
             }
         }
 
         composeRule.onNodeWithText("Interstellar").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.watched_date_edit)).performScrollTo().performClick()
+        composeRule.onNodeWithText(context.getString(R.string.action_save)).performClick()
+        composeRule.onNode(isDialog()).assertDoesNotExist()
+        composeRule.runOnIdle { assertEquals(emptyList<LocalDate?>(), dateWrites) }
         composeRule.onNodeWithText(context.getString(R.string.library_action_remove)).performClick()
         assertTrue(itemRemoved.get())
     }
@@ -389,5 +401,76 @@ class ProfileScreenTest {
         }
         composeRule.onNodeWithContentDescription(add).assertIsOff()
         assertTrue(!favorite)
+    }
+
+    @Test
+    fun dashboardWatchTimeHandlesZeroUnavailablePartialAndComplete() {
+        val unavailable = context.getString(R.string.statistics_watch_time_unavailable)
+        val partial = context.getString(R.string.statistics_watch_time_partial)
+        val day = context.getString(R.string.statistics_duration_day_short)
+        val hour = context.getString(R.string.statistics_duration_hour_short)
+        val minute = context.getString(R.string.statistics_duration_minute_short)
+        val knownMovies = "13$day 1$hour 9$minute"
+
+        var stats by mutableStateOf(WatchedStatistics())
+
+        composeRule.setContent {
+            BingeeTheme {
+                YourBingeeContent(
+                    state = ProfileUiState(
+                        today = LocalDate.of(2026, 12, 21),
+                        isLoading = false,
+                        isStatisticsLoading = false,
+                        statistics = stats
+                    ),
+                    onOpenSettings = {},
+                    onOpenDetails = { _, _ -> },
+                    onOpenCollection = {},
+                    onNavigateToSearch = {},
+                    onOpenStatistics = {},
+                    onRetryStatistics = {},
+                    onRetry = {}
+                )
+            }
+        }
+
+        // Scroll LazyColumn to the statistics cards before asserting zero/unavailable/partial/complete states.
+        composeRule.onNode(hasScrollToKeyAction()).performScrollToKey("statistics")
+
+        // Zero content: shows 0m with no partial note.
+        val zeroDuration = "0$minute"
+        composeRule.onAllNodes(hasText(context.getString(R.string.profile_statistics_watch_time)))
+            .assertCountEquals(2)
+        composeRule.onAllNodes(hasText(zeroDuration), useUnmergedTree = true).assertCountEquals(2)
+        composeRule.onAllNodes(hasText(partial), useUnmergedTree = true).assertCountEquals(0)
+
+        // Absent coverage: watched content exists with zero known duration -> Unavailable.
+        composeRule.runOnIdle {
+            stats = WatchedStatistics(
+                moviesWatchedCount = 1,
+                movieWatchTimeMinutes = 0L,
+                movieWatchTimeIncomplete = true
+            )
+        }
+        composeRule.onNodeWithText(unavailable).assertIsDisplayed()
+        composeRule.onAllNodes(hasText(partial)).assertCountEquals(0)
+
+        // Partial coverage: shows known minutes + discreet partial note.
+        composeRule.runOnIdle {
+            stats = WatchedStatistics(
+                moviesWatchedCount = 155,
+                movieWatchTimeMinutes = 18_789L,
+                movieWatchTimeIncomplete = true
+            )
+        }
+        composeRule.onNodeWithText(knownMovies).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(partial).assertIsDisplayed()
+
+        // Complete coverage: partial note disappears.
+        composeRule.runOnIdle {
+            stats = stats.copy(movieWatchTimeIncomplete = false)
+        }
+        composeRule.onNodeWithText(knownMovies).assertIsDisplayed()
+        composeRule.onAllNodes(hasText(partial)).assertCountEquals(0)
     }
 }

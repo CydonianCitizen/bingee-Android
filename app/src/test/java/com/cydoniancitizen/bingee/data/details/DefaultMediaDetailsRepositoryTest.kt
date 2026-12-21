@@ -31,6 +31,7 @@ import java.time.ZoneOffset
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -95,6 +96,31 @@ class DefaultMediaDetailsRepositoryTest {
 
         assertEquals("Cached", after?.details?.title)
         assertEquals(old, after?.fetchedAt)
+    }
+
+    @Test
+    fun localTitleSurvivesMissingCredentialsAndUpgradesOnSuccessfulRefresh() = runTest {
+        val dao = FakeDetailsDao(cached(movieRef, now, "Restored").copy(details = null))
+        val remote = FakeRemote { _, _ -> AppResult.Failure(AppError.Unauthorized) }
+        val repository = repository(dao, remote)
+
+        val restored = observed(repository)
+        assertEquals("Restored", restored?.details?.title)
+        assertEquals(CacheFreshness.STALE, restored?.freshness)
+        assertNull(restored?.fetchedAt)
+        assertTrue(remote.calls.isEmpty())
+
+        assertEquals(AppResult.Failure(AppError.Unauthorized), repository.refreshDetails(movieId, MediaType.MOVIE))
+        assertEquals(restored, observed(repository))
+        assertNull(dao.cache.value?.details)
+
+        remote.result = { ref, type -> AppResult.Success(details(ref, type, "Refreshed")) }
+        assertEquals(AppResult.Success(Unit), repository.refreshDetails(movieId, MediaType.MOVIE))
+        val refreshed = observed(repository)
+        assertEquals("Refreshed", refreshed?.details?.title)
+        assertEquals(now, refreshed?.fetchedAt)
+        assertEquals(CacheFreshness.FRESH, refreshed?.freshness)
+        assertEquals(2, remote.calls.size)
     }
 
     @Test
@@ -214,6 +240,57 @@ class DefaultMediaDetailsRepositoryTest {
         assertEquals("Titolo italiano", italian?.details?.title)
         assertEquals(CacheFreshness.FRESH, italian?.freshness)
         assertEquals(3, remote.calls.size)
+    }
+
+    @Test
+    fun cancellingOwnerLetsLiveJoinerFinishAndDoesNotPoisonInFlight() = runTest {
+        val firstGate = CompletableDeferred<Unit>()
+        val firstEntered = CompletableDeferred<Unit>()
+        var call = 0
+        val remote = FakeRemote { ref, type ->
+            if (call++ == 0) {
+                firstEntered.complete(Unit)
+                firstGate.await()
+            }
+            AppResult.Success(details(ref, type, "Recovered"))
+        }
+        val repository = repository(FakeDetailsDao(), remote)
+
+        val owner = async { repository.refreshDetails(movieId, MediaType.MOVIE, force = true) }
+        firstEntered.await()
+        val joiner = async { repository.refreshDetails(movieId, MediaType.MOVIE, force = true) }
+        runCurrent()
+
+        owner.cancelAndJoin()
+        assertEquals(AppResult.Success(Unit), joiner.await())
+        assertEquals(2, remote.calls.size)
+        assertEquals("Recovered", observed(repository)?.details?.title)
+    }
+
+    @Test
+    fun forcedRefreshDoesNotCoalesceOntoNonForcedCacheCheck() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        val dao = FakeDetailsDao(cached(movieRef, now.minusSeconds(90_000), "Stale"))
+        var calls = 0
+        val remote = FakeRemote { ref, type ->
+            if (calls++ == 0) {
+                entered.complete(Unit)
+                gate.await()
+            }
+            AppResult.Success(details(ref, type, "Fresh"))
+        }
+        val repository = repository(dao, remote)
+
+        val auto = async { repository.refreshDetails(movieId, MediaType.MOVIE, force = false) }
+        entered.await()
+        val manual = async { repository.refreshDetails(movieId, MediaType.MOVIE, force = true) }
+        runCurrent()
+        assertEquals(2, remote.calls.size)
+        gate.complete(Unit)
+
+        assertEquals(AppResult.Success(Unit), auto.await())
+        assertEquals(AppResult.Success(Unit), manual.await())
     }
 
     private suspend fun observed(repository: DefaultMediaDetailsRepository) =

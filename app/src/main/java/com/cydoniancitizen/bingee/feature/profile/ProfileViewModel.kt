@@ -296,7 +296,7 @@ internal class ProfileViewModel @Inject constructor(
 
     fun setStatisticsViewingYear(year: Int) {
         val availableYears = mutableUiState.value.statistics.monthlyViewing.availableYears
-        if (availableYears.isNotEmpty() && year !in availableYears) return
+        if (!availableYears.isEmpty() && year !in availableYears) return
         mutableUiState.update { it.copy(selectedStatisticsMonth = null) }
         statisticsRequests.update { it.copy(year = year.takeUnless { it == dateSource.currentDate().year }) }
     }

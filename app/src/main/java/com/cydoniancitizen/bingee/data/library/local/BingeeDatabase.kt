@@ -25,7 +25,7 @@ import androidx.room.TypeConverters
         SeriesStateOverrideEntity::class,
         BackgroundRefreshAttemptEntity::class
     ],
-    version = 9,
+    version = 1,
     exportSchema = true
 )
 @TypeConverters(RoomConverters::class)

@@ -14,7 +14,7 @@ internal data class HistoryRow(
     val tmdbId: String?,
     val episodeCount: Int
 )
-internal data class HistoryEpisodeRow(val id: Long, val seasonNumber: Int, val episodeNumber: Int, val title: String)
+internal data class HistoryEpisodeRow(val id: Long, val seasonNumber: Int, val episodeNumber: Int, val title: String?)
 internal data class HistoryOverviewRow(
     val firstManual: String?,
     val lastManual: String?,

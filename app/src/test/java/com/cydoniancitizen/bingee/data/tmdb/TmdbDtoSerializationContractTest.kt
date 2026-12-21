@@ -15,6 +15,7 @@ import com.cydoniancitizen.bingee.data.tmdb.search.TmdbTvSearchResponseDto
 import com.cydoniancitizen.bingee.data.tmdb.search.TmdbTvSearchResultDto
 import com.cydoniancitizen.bingee.data.tmdb.series.TmdbEpisodeDto
 import com.cydoniancitizen.bingee.data.tmdb.series.TmdbSeasonDetailsDto
+import com.cydoniancitizen.bingee.data.update.GitHubReleaseDto
 import com.google.gson.annotations.SerializedName
 import java.lang.reflect.Modifier
 import org.junit.Assert.assertEquals
@@ -41,7 +42,8 @@ class TmdbDtoSerializationContractTest {
         TmdbMovieSearchResponseDto::class.java,
         TmdbMovieSearchResultDto::class.java,
         TmdbTvSearchResponseDto::class.java,
-        TmdbTvSearchResultDto::class.java
+        TmdbTvSearchResultDto::class.java,
+        GitHubReleaseDto::class.java
     )
 
     @Test

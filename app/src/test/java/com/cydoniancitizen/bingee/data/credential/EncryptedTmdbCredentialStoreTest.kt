@@ -5,7 +5,15 @@ import com.cydoniancitizen.bingee.core.result.AppError
 import com.cydoniancitizen.bingee.core.result.AppResult
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -35,6 +43,38 @@ class EncryptedTmdbCredentialStoreTest {
         assertTrue(result is AppResult.Success)
         assertTrue((result as AppResult.Success).value?.reveal() == "fake_second")
         assertFalse(String(file.value!!, StandardCharsets.UTF_8).contains("fake_second"))
+    }
+
+    @Test
+    fun concurrentReadWaitsForReplacementAndReturnsNewCredential() = runBlocking {
+        val cipher = FakeCipher()
+        val backingFile = FakeFile(cipher.encrypt("fake_first"))
+        val writeStarted = CompletableDeferred<Unit>()
+        val finishWrite = CountDownLatch(1)
+        val file = object : TmdbCredentialFile by backingFile {
+            override fun write(value: ByteArray) {
+                writeStarted.complete(Unit)
+                check(finishWrite.await(10, TimeUnit.SECONDS))
+                backingFile.write(value)
+            }
+        }
+        val store = EncryptedTmdbCredentialStore(cipher, file)
+        val saving = async { store.save(TmdbCredential("fake_second")) }
+        try {
+            withTimeout(5_000) { writeStarted.await() }
+            val reading = async(start = CoroutineStart.UNDISPATCHED) { store.read() }
+            assertNull(
+                "Read completed while the replacement was still open",
+                withTimeoutOrNull(1_000) { reading.await() }
+            )
+
+            finishWrite.countDown()
+            assertEquals(AppResult.Success(Unit), withTimeout(5_000) { saving.await() })
+            val result = withTimeout(5_000) { reading.await() } as AppResult.Success
+            assertEquals("fake_second", result.value?.reveal())
+        } finally {
+            finishWrite.countDown()
+        }
     }
 
     @Test

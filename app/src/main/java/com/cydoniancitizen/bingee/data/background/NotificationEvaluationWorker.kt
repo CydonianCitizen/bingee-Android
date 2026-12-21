@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.cydoniancitizen.bingee.data.library.local.DatabaseCompatibilityCheck
 import com.cydoniancitizen.bingee.domain.notification.NotificationDispatchCoordinator
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -15,7 +16,12 @@ internal class NotificationEvaluationWorker @AssistedInject constructor(
     @Assisted workerParameters: WorkerParameters,
     private val executor: NotificationEvaluationWorkerExecutor
 ) : CoroutineWorker(appContext, workerParameters) {
-    override suspend fun doWork(): Result = executor.execute(runAttemptCount).toResult()
+    override suspend fun doWork(): Result {
+        if (!DatabaseCompatibilityCheck.check(applicationContext).isCompatible) {
+            return Result.success()
+        }
+        return executor.execute(runAttemptCount).toResult()
+    }
 
     internal companion object {
         const val MAX_ATTEMPTS = 3

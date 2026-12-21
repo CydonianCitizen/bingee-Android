@@ -4,5 +4,4 @@ package com.cydoniancitizen.bingee.data.imports
 internal object PortableRecordLimits {
     const val MAX_MEDIA = 50_000
     const val MAX_SEASONS = 100_000
-    const val MAX_EPISODES = 100_000
 }

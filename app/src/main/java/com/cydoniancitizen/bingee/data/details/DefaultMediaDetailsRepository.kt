@@ -8,7 +8,10 @@ import com.cydoniancitizen.bingee.core.model.MediaType
 import com.cydoniancitizen.bingee.core.result.AppError
 import com.cydoniancitizen.bingee.core.result.AppResult
 import com.cydoniancitizen.bingee.data.CacheFreshnessPolicy
+import com.cydoniancitizen.bingee.data.InFlightCoalescer
 import com.cydoniancitizen.bingee.data.calendar.MetadataCalendarStore
+import com.cydoniancitizen.bingee.data.importexport.RestoreGeneration
+import com.cydoniancitizen.bingee.data.importexport.StaleRestoreGenerationException
 import com.cydoniancitizen.bingee.data.library.local.DetailsDao
 import com.cydoniancitizen.bingee.data.settings.AppearancePreferences
 import com.cydoniancitizen.bingee.data.settings.toTmdbLanguageTag
@@ -19,14 +22,11 @@ import java.time.Clock
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 @Singleton
 internal class DefaultMediaDetailsRepository @Inject constructor(
@@ -35,12 +35,11 @@ internal class DefaultMediaDetailsRepository @Inject constructor(
     private val client: TmdbDetailsRemoteDataSource,
     private val freshnessPolicy: CacheFreshnessPolicy,
     private val clock: Clock,
-    private val appearancePreferences: AppearancePreferences
+    private val appearancePreferences: AppearancePreferences,
+    private val restoreGeneration: RestoreGeneration = RestoreGeneration()
 ) : MediaDetailsRepository {
-    private val inFlightLock = Mutex()
-
     // Keyed by type too: TMDB reuses one ID for a movie and an unrelated series.
-    private val inFlight = mutableMapOf<Pair<Long, MediaType>, CompletableDeferred<AppResult<Unit>>>()
+    private val inFlight = InFlightCoalescer<DetailsRefreshKey, AppResult<Unit>>()
 
     override fun observeDetails(tmdbId: Long, mediaType: MediaType): Flow<AppResult<CachedMediaDetails?>> {
         val reference = tmdbReferenceOrNull(tmdbId)
@@ -60,35 +59,22 @@ internal class DefaultMediaDetailsRepository @Inject constructor(
     override suspend fun refreshDetails(tmdbId: Long, mediaType: MediaType, force: Boolean): AppResult<Unit> {
         val normalized = tmdbReferenceOrNull(tmdbId)
             ?: return AppResult.Failure(AppError.InvalidInput)
-
-        val key = tmdbId to mediaType
-        val mine = CompletableDeferred<AppResult<Unit>>()
-        val existing = inFlightLock.withLock {
-            inFlight[key]?.also { return@withLock it }
-            inFlight[key] = mine
-            null
-        }
-        if (existing != null) return existing.await()
-
-        return try {
-            val result = refreshOwned(normalized, mediaType, force)
-            mine.complete(result)
-            result
-        } catch (cancelled: CancellationException) {
-            mine.cancel(cancelled)
-            throw cancelled
-        } finally {
-            inFlightLock.withLock {
-                if (inFlight[key] === mine) inFlight.remove(key)
-            }
+        return inFlight.run(DetailsRefreshKey(tmdbId, mediaType, force)) {
+            refreshOwned(normalized, mediaType, force)
         }
     }
+
+    private data class DetailsRefreshKey(val tmdbId: Long, val mediaType: MediaType, val force: Boolean)
 
     private suspend fun refreshOwned(
         reference: ExternalMediaRef,
         mediaType: MediaType,
         force: Boolean
     ): AppResult<Unit> {
+        val startedGeneration = restoreGeneration.currentIdentity
+        if (startedGeneration.activeRestores > 0) {
+            return AppResult.Failure(AppError.LocalStorageFailure)
+        }
         val cached = try {
             val language = appearancePreferences.getEffectiveTmdbLanguage()
             detailsDao.getCachedDetails(reference.source, mediaType, reference.externalId)
@@ -105,6 +91,9 @@ internal class DefaultMediaDetailsRepository @Inject constructor(
 
         val remote = client.load(reference.externalId.toLong(), mediaType)
         if (remote is AppResult.Failure) return remote
+        if (!restoreGeneration.isSameGeneration(startedGeneration)) {
+            return AppResult.Failure(AppError.LocalStorageFailure)
+        }
         val payload = (remote as AppResult.Success).value
         val details = payload.details
         if (details.externalRef != reference || details.mediaType != mediaType) {
@@ -114,10 +103,19 @@ internal class DefaultMediaDetailsRepository @Inject constructor(
             val fetchedAt = clock.instant()
             // The payload names the language the client actually requested, so a response to a request
             // made before a language change is stored as such and stays stale for the new language.
-            metadataStore.storeDetails(reference, details, payload.seasons, fetchedAt, payload.language)
+            metadataStore.storeDetails(
+                reference,
+                details,
+                payload.seasons,
+                fetchedAt,
+                payload.language,
+                expectedGeneration = startedGeneration
+            )
             AppResult.Success(Unit)
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: StaleRestoreGenerationException) {
+            AppResult.Failure(AppError.LocalStorageFailure)
         } catch (throwable: Throwable) {
             AppResult.Failure(throwable.toPersistenceError())
         }

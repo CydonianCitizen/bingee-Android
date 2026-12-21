@@ -10,7 +10,11 @@ import kotlinx.coroutines.flow.Flow
 interface WatchProgressRepository {
     fun observeMovie(reference: ExternalMediaRef): Flow<AppResult<MovieWatchState>>
 
-    suspend fun markEpisodeWatched(episodeRef: ExternalMediaRef): AppResult<Unit>
+    /** True only for a new row. An optional fresh token binds Home undo to that insertion. */
+    suspend fun markEpisodeWatched(episodeRef: ExternalMediaRef, undoToken: String? = null): AppResult<Boolean>
+
+    /** False when the original row was already removed, replaced or edited. */
+    suspend fun undoEpisodeWatch(episodeRef: ExternalMediaRef, token: String): AppResult<Boolean>
 
     suspend fun markEpisodeUnwatched(episodeRef: ExternalMediaRef): AppResult<Unit>
 

@@ -56,6 +56,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -123,8 +124,8 @@ internal fun HomeContent(
     onOpenNotifications: () -> Unit = {},
     onAddToWatchlist: (MediaSearchResult) -> Unit = {},
     onMarkNextEpisode: (ContinueWatchingItem) -> Unit = {},
-    onUndoMarkedEpisode: () -> Unit = {},
-    onDismissSnackbar: () -> Unit = {}
+    onUndoMarkedEpisode: (HomeSnackbar.EpisodeMarked) -> Unit = {},
+    onDismissSnackbar: (HomeSnackbar) -> Unit = {}
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     val isRefreshing = state.refresh == HomeRefreshState.Refreshing
@@ -142,13 +143,17 @@ internal fun HomeContent(
     }
     val undoText = stringResource(R.string.action_undo)
     LaunchedEffect(feedback) {
-        if (feedbackText == null) return@LaunchedEffect
+        if (feedback == null || feedbackText == null) return@LaunchedEffect
         val result = snackbarHostState.showSnackbar(
             message = feedbackText,
             actionLabel = undoText.takeIf { feedback is HomeSnackbar.EpisodeMarked },
             duration = SnackbarDuration.Long
         )
-        if (result == SnackbarResult.ActionPerformed) onUndoMarkedEpisode() else onDismissSnackbar()
+        if (result == SnackbarResult.ActionPerformed && feedback is HomeSnackbar.EpisodeMarked) {
+            onUndoMarkedEpisode(feedback)
+        } else {
+            onDismissSnackbar(feedback)
+        }
     }
 
     PullToRefreshBox(
@@ -457,7 +462,7 @@ private fun ContinueWatchingCard(
                 }
                 LinearProgressIndicator(
                     progress = { item.progress.fraction.coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().clearAndSetSemantics {}
                 )
             }
         }

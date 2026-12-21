@@ -94,9 +94,9 @@ internal fun LazyListScope.tvSeriesItems(
     if (content !is SeriesContentState.Ready) return
     val seasonItems: (List<CachedSeason>) -> Unit = { seasons ->
         seasons.forEach { season ->
-            val ref = season.season.externalRef
-            val hasEpisodes = ref in state.expandedSeasons && season.episodes.isNotEmpty()
-            item(key = "season:${ref.source}:${ref.externalId}", contentType = "seasonHeader") {
+            val number = season.season.seasonNumber
+            val hasEpisodes = number in state.expandedSeasons && season.episodes.isNotEmpty()
+            item(key = "season:$number", contentType = "seasonHeader") {
                 SeasonCard(season, state, onToggleExpanded, onRetrySeason, onToggleSeason, onOpenSettings, modifier)
             }
             if (hasEpisodes) {
@@ -194,10 +194,10 @@ private fun SeasonCard(
     onOpenSettings: () -> Unit,
     modifier: Modifier
 ) {
-    val ref = season.season.externalRef
-    val expanded = ref in state.expandedSeasons
-    val load = state.seasonLoads[ref] ?: SeasonLoadState.Idle
-    val pending = ref in state.pendingSeasons
+    val number = season.season.seasonNumber
+    val expanded = number in state.expandedSeasons
+    val load = state.seasonLoads[number] ?: SeasonLoadState.Idle
+    val pending = number in state.pendingSeasons
     val title =
         season.season.name
             ?: if (season.season.seasonNumber == 0) {
@@ -231,7 +231,9 @@ private fun SeasonCard(
                 title = title,
                 expanded = expanded,
                 refreshEnabled = load == SeasonLoadState.Idle,
-                seasonActionEnabled = !pending && season.progress.trackableEpisodes > 0,
+                seasonActionEnabled = !pending &&
+                    season.season.externalRef != null &&
+                    season.progress.trackableEpisodes > 0,
                 onToggleExpanded = { onToggleExpanded(season) },
                 onRefreshSeason = { onRetrySeason(season) },
                 onToggleSeason = { onToggleSeason(season) }
@@ -454,7 +456,7 @@ private fun EpisodeRow(episode: TrackedEpisode, hideSpoilers: Boolean, pending: 
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    if (spoilerHidden) {
+                    if (spoilerHidden || metadata.title == null) {
                         stringResource(R.string.detail_episode_title_hidden, metadata.episodeNumber)
                     } else {
                         stringResource(R.string.detail_episode_title, metadata.episodeNumber, metadata.title)

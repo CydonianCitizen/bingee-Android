@@ -102,10 +102,13 @@ internal fun DetailHero(details: MediaDetails, modifier: Modifier = Modifier) {
     Box(modifier = modifier.fillMaxWidth().height(heroHeight)) {
         Box(modifier = Modifier.fillMaxWidth().height(backdropHeight)) {
             Backdrop(details)
+            val scrim = remember(background, backdropHeight, heroHeight, textHeight) {
+                heroScrim(background, backdropHeight, heroHeight - textHeight)
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(heroScrim(background, backdropHeight, heroHeight - textHeight))
+                    .background(scrim)
             )
         }
         Row(
@@ -205,7 +208,7 @@ private fun metaLine(details: MediaDetails): String {
     val type = stringResource(
         if (details.mediaType == MediaType.MOVIE) R.string.library_type_movie else R.string.library_type_tv
     )
-    val year = details.releaseDate?.year?.toString()
+    val year = (details.releaseDate?.year ?: details.releaseYear)?.toString()
     val extent = if (details.mediaType == MediaType.MOVIE) {
         details.runtime?.let { stringResource(R.string.detail_minutes, it.toMinutes()) }
     } else {

@@ -81,14 +81,14 @@ class TmdbDetailsClientTest {
     @Test
     fun httpFailuresAndMalformedJsonMapToSafeErrors() = runTest {
         server.enqueue(MockResponse().setResponseCode(401).setBody("{}"))
-        server.enqueue(MockResponse().setResponseCode(429).setBody("{}"))
         server.enqueue(MockResponse().setResponseCode(503).setBody("{}"))
         server.enqueue(MockResponse().setResponseCode(200).setBody("not-json"))
+        server.enqueue(MockResponse().setResponseCode(429).setBody("{}"))
 
         assertEquals(AppResult.Failure(AppError.Unauthorized), client.load(tmdb("1"), MediaType.MOVIE))
-        assertEquals(AppResult.Failure(AppError.RateLimited), client.load(tmdb("1"), MediaType.MOVIE))
         assertEquals(AppResult.Failure(AppError.RemoteServiceFailure), client.load(tmdb("1"), MediaType.MOVIE))
         assertEquals(AppResult.Failure(AppError.InvalidRemoteResponse), client.load(tmdb("1"), MediaType.MOVIE))
+        assertEquals(AppResult.Failure(AppError.RateLimited), client.load(tmdb("1"), MediaType.MOVIE))
     }
 
     @Test

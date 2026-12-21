@@ -5,6 +5,7 @@ import com.cydoniancitizen.bingee.core.model.NotificationDelivery
 import com.cydoniancitizen.bingee.core.model.NotificationDeliveryIdentity
 import com.cydoniancitizen.bingee.core.model.NotificationDispatchSummary
 import com.cydoniancitizen.bingee.core.result.AppResult
+import com.cydoniancitizen.bingee.data.importexport.RestoreGeneration
 import com.cydoniancitizen.bingee.domain.calendar.CalendarDateSource
 import com.cydoniancitizen.bingee.domain.notification.NotificationDispatchCoordinator
 import com.cydoniancitizen.bingee.domain.notification.ReleaseNotificationCapability
@@ -21,6 +22,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 
 @Singleton
 internal class DefaultNotificationDispatchCoordinator @Inject constructor(
@@ -31,9 +33,12 @@ internal class DefaultNotificationDispatchCoordinator @Inject constructor(
     private val contentMapper: ReleaseNotificationContentMapper,
     private val notifier: ReleaseNotifier,
     private val clock: Clock,
-    private val dateSource: CalendarDateSource
+    private val dateSource: CalendarDateSource,
+    private val restoreGeneration: RestoreGeneration = RestoreGeneration()
 ) : NotificationDispatchCoordinator {
     override suspend fun dispatch(): NotificationDispatchSummary {
+        val startedGeneration = restoreGeneration.currentIdentity
+        if (startedGeneration.activeRestores > 0) return NotificationDispatchSummary()
         val preferences = try {
             preferencesRepository.preferences.first()
         } catch (cancelled: CancellationException) {
@@ -49,9 +54,13 @@ internal class DefaultNotificationDispatchCoordinator @Inject constructor(
         }
 
         val today = dateSource.currentDate()
-        if (deliveryRepository.prune(today.minusDays(RETENTION_DAYS.toLong())) is AppResult.Failure) {
-            return NotificationDispatchSummary(failed = 1, transientFailure = true)
+        restoreGeneration.restoreMutex.withLock {
+            if (!restoreGeneration.isSameGeneration(startedGeneration)) return NotificationDispatchSummary()
+            if (deliveryRepository.prune(today.minusDays(RETENTION_DAYS.toLong())) is AppResult.Failure) {
+                return NotificationDispatchSummary(failed = 1, transientFailure = true)
+            }
         }
+        if (!restoreGeneration.isSameGeneration(startedGeneration)) return NotificationDispatchSummary()
         val events = when (
             val result = calendarRepository.getEvents(
                 fromDate = today,
@@ -93,50 +102,74 @@ internal class DefaultNotificationDispatchCoordinator @Inject constructor(
         var failed = 0
         var transientFailure = false
         for (event in dispatchCandidates) {
-            val identity = event.toDeliveryIdentity(preferences.leadTime.days)
+            restoreGeneration.restoreMutex.lock()
+            try {
+                if (!restoreGeneration.isSameGeneration(startedGeneration)) break
+                val identity = event.toDeliveryIdentity(preferences.leadTime.days)
 
-            val notificationId = deterministicNotificationId(identity)
-            val claim = when (val result = deliveryRepository.claim(identity, notificationId, clock.instant())) {
-                is AppResult.Success -> result.value
-                is AppResult.Failure -> {
+                val notificationId = deterministicNotificationId(identity)
+                val claim = when (val result = deliveryRepository.claim(identity, notificationId, clock.instant())) {
+                    is AppResult.Success -> result.value
+                    is AppResult.Failure -> {
+                        failed++
+                        transientFailure = true
+                        continue
+                    }
+                }
+                when (claim) {
+                    NotificationClaim.AlreadyDelivered -> {
+                        alreadyDelivered++
+                        deliveredIdentities += identity
+                        continue
+                    }
+                    NotificationClaim.InFlight -> {
+                        // A crashed worker's claim becomes available after its lease expires.
+                        transientFailure = true
+                        continue
+                    }
+                    is NotificationClaim.Acquired -> Unit
+                }
+                if (!restoreGeneration.isSameGeneration(startedGeneration)) {
+                    deliveryRepository.release(identity, claim.token)
+                    break
+                }
+                val content = try {
+                    contentMapper.map(
+                        event,
+                        ChronoUnit.DAYS.between(today, event.eventDate).toInt()
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
                     failed++
                     transientFailure = true
+                    deliveryRepository.release(identity, claim.token)
                     continue
                 }
-            }
-            when (claim) {
-                NotificationClaim.AlreadyDelivered -> {
-                    alreadyDelivered++
-                    deliveredIdentities += identity
-                    continue
+                if (!restoreGeneration.isSameGeneration(startedGeneration)) {
+                    deliveryRepository.release(identity, claim.token)
+                    break
                 }
-                NotificationClaim.InFlight -> {
-                    // A crashed worker's claim becomes available after its lease expires.
+                if (notifier.post(event, notificationId, content) is AppResult.Failure) {
+                    failed++
                     transientFailure = true
+                    deliveryRepository.release(identity, claim.token)
                     continue
                 }
-                is NotificationClaim.Acquired -> Unit
-            }
-            val content = contentMapper.map(
-                event,
-                ChronoUnit.DAYS.between(today, event.eventDate).toInt()
-            )
-            if (notifier.post(event, notificationId, content) is AppResult.Failure) {
-                failed++
-                transientFailure = true
-                deliveryRepository.release(identity, claim.token)
-                continue
-            }
-            posted++
-            val completion = deliveryRepository.complete(
-                NotificationDelivery(identity, notificationId, clock.instant()),
-                claim.token
-            )
-            if (completion !is AppResult.Success || !completion.value) {
-                failed++
-                transientFailure = true
-            } else {
-                deliveredIdentities += identity
+                posted++
+                if (!restoreGeneration.isSameGeneration(startedGeneration)) break
+                val completion = deliveryRepository.complete(
+                    NotificationDelivery(identity, notificationId, clock.instant()),
+                    claim.token
+                )
+                if (completion !is AppResult.Success || !completion.value) {
+                    failed++
+                    transientFailure = true
+                } else {
+                    deliveredIdentities += identity
+                }
+            } finally {
+                restoreGeneration.restoreMutex.unlock()
             }
         }
         return NotificationDispatchSummary(

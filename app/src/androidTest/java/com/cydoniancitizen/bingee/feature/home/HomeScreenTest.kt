@@ -428,7 +428,8 @@ class HomeScreenTest {
                     snackbar = HomeSnackbar.EpisodeMarked(
                         "Continuing Series",
                         EpisodePosition(2, 5),
-                        ExternalMediaRef(MediaSource.TMDB, "episode-205")
+                        ExternalMediaRef(MediaSource.TMDB, "episode-205"),
+                        "home-insert"
                     )
                 )
             },
@@ -661,7 +662,7 @@ class HomeScreenTest {
         onOpenSettings: () -> Unit = {},
         onOpenDetails: (ExternalMediaRef, MediaType) -> Unit = { _, _ -> },
         onMarkNextEpisode: (ContinueWatchingItem) -> Unit = {},
-        onUndoMarkedEpisode: () -> Unit = {},
+        onUndoMarkedEpisode: (HomeSnackbar.EpisodeMarked) -> Unit = {},
         onAddToWatchlist: (MediaSearchResult) -> Unit = {},
         onRetryLocal: () -> Unit = {}
     ) {

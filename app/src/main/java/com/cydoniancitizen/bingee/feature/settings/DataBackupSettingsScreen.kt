@@ -29,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cydoniancitizen.bingee.R
 import com.cydoniancitizen.bingee.core.designsystem.theme.BingeeDimensions
 import com.cydoniancitizen.bingee.data.importexport.BACKUP_MIME_TYPE
+import com.cydoniancitizen.bingee.data.importexport.BACKUP_SCHEMA_VERSION_V4
 import com.cydoniancitizen.bingee.data.importexport.BackupFailureKind
 
 @Composable
@@ -85,6 +86,7 @@ internal fun DataBackupSettingsContent(
             onSave = onSaveBackup,
             onShare = onShareBackup,
             onRestore = onRestoreBackup,
+            onCancel = onCancelRestore,
             onDismiss = onDismissBackupFeedback
         )
 
@@ -103,6 +105,7 @@ internal fun DataBackupSettingsContent(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(BingeeDimensions.contentSpacing)
                 ) {
+                    Text(stringResource(R.string.backup_preview_exported_at, preview.exportedAt))
                     Text(
                         stringResource(
                             R.string.backup_preview_counts,
@@ -125,6 +128,13 @@ internal fun DataBackupSettingsContent(
                     )
                     Text(
                         stringResource(
+                            R.string.backup_preview_personal_vs_library,
+                            preview.mediaCount,
+                            preview.libraryCount
+                        )
+                    )
+                    Text(
+                        stringResource(
                             R.string.backup_preview_personal_counts,
                             preview.libraryCount,
                             preview.watchedMovieCount,
@@ -132,9 +142,22 @@ internal fun DataBackupSettingsContent(
                             preview.ratingCount
                         )
                     )
+                    Text(
+                        stringResource(
+                            R.string.backup_preview_extended_counts,
+                            preview.favoriteCount,
+                            preview.completedSeriesCount,
+                            preview.abandonedSeriesCount
+                        )
+                    )
                     Text(stringResource(R.string.backup_preview_current_library, preview.currentLibraryCount))
                     Text(stringResource(R.string.backup_replace_warning))
                     Text(stringResource(R.string.backup_preserved_warning))
+                    if (preview.schemaVersion >= BACKUP_SCHEMA_VERSION_V4) {
+                        Text(stringResource(R.string.backup_v4_metadata_notice))
+                    } else {
+                        Text(stringResource(R.string.backup_legacy_settings_ignored_notice))
+                    }
                     Text(stringResource(R.string.backup_plaintext_warning))
                 }
             },
@@ -158,17 +181,22 @@ private fun BackupSection(
     onSave: () -> Unit,
     onShare: () -> Unit,
     onRestore: () -> Unit,
+    onCancel: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val canStart = state.operation == BackupOperation.IDLE ||
         state.operation == BackupOperation.SUCCESS ||
-        state.operation == BackupOperation.FAILURE
+        state.operation == BackupOperation.FAILURE ||
+        state.operation == BackupOperation.CANCELLED
     val isBusy = state.operation == BackupOperation.SAVING ||
         state.operation == BackupOperation.SHARING ||
-        state.operation == BackupOperation.READING ||
+        state.operation == BackupOperation.ACQUIRING ||
         state.operation == BackupOperation.VALIDATING ||
         state.operation == BackupOperation.RESTORING
-    val operationProgressDescription = stringResource(R.string.backup_operation_in_progress)
+    val canCancelBusy = state.operation == BackupOperation.ACQUIRING ||
+        state.operation == BackupOperation.VALIDATING
+    val busyLabel = state.operation.busyLabelRes()?.let { stringResource(it) }
+        ?: stringResource(R.string.backup_operation_in_progress)
 
     Text(stringResource(R.string.settings_backup_description))
     Text(stringResource(R.string.backup_plaintext_warning), style = MaterialTheme.typography.bodySmall)
@@ -184,14 +212,22 @@ private fun BackupSection(
         Text(stringResource(R.string.backup_restore))
     }
     if (isBusy) {
+        Text(
+            text = busyLabel,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.bodySmall
+        )
         LinearProgressIndicator(
             modifier = Modifier
                 .fillMaxWidth()
                 .semantics {
-                    stateDescription = operationProgressDescription
+                    stateDescription = busyLabel
                     liveRegion = LiveRegionMode.Polite
                 }
         )
+        if (canCancelBusy) {
+            TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) }
+        }
     }
     state.failure?.let { failure ->
         Text(
@@ -207,8 +243,54 @@ private fun BackupSection(
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_dismiss)) }
         }
     }
+    if (state.operation == BackupOperation.CANCELLED) {
+        Text(
+            text = stringResource(R.string.backup_cancelled),
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+        )
+        TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_dismiss)) }
+    }
     if (state.operation == BackupOperation.SUCCESS && state.failure == null) {
-        Text(stringResource(R.string.backup_success))
+        Text(
+            text = stringResource(
+                if (state.restoredWithBackgroundSync) {
+                    R.string.backup_restore_v4_success
+                } else {
+                    R.string.backup_success
+                }
+            ),
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+        )
+    }
+    if (state.reconstruction.isVisible) {
+        val pendingCount = state.reconstruction.pendingTitleCount
+        if (pendingCount > 0) {
+            val statusText = when (state.reconstruction.pauseReason) {
+                MetadataReconstructionPauseReason.CREDENTIAL_REQUIRED ->
+                    pluralStringResource(R.plurals.backup_reconstruction_paused_credential, pendingCount, pendingCount)
+                MetadataReconstructionPauseReason.OFFLINE ->
+                    pluralStringResource(R.plurals.backup_reconstruction_paused_offline, pendingCount, pendingCount)
+                null ->
+                    pluralStringResource(R.plurals.backup_reconstruction_active, pendingCount, pendingCount)
+            }
+            Text(
+                text = statusText,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+        val unavailableCount = state.reconstruction.unavailableTitleCount
+        if (unavailableCount > 0) {
+            Text(
+                text = pluralStringResource(
+                    R.plurals.backup_reconstruction_unavailable,
+                    unavailableCount,
+                    unavailableCount
+                ),
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
     }
 }
 
@@ -227,6 +309,15 @@ private fun TvTimeImportSection(onOpen: () -> Unit) {
     }
 }
 
+private fun BackupOperation.busyLabelRes(): Int? = when (this) {
+    BackupOperation.SAVING -> R.string.backup_status_saving
+    BackupOperation.SHARING -> R.string.backup_status_sharing
+    BackupOperation.ACQUIRING -> R.string.backup_status_acquiring
+    BackupOperation.VALIDATING -> R.string.backup_status_validating
+    BackupOperation.RESTORING -> R.string.backup_status_restoring
+    else -> null
+}
+
 private fun BackupFailureKind.toStringRes(): Int = when (this) {
     BackupFailureKind.UNREADABLE -> R.string.backup_error_unreadable
     BackupFailureKind.TOO_LARGE -> R.string.backup_error_too_large
@@ -241,6 +332,10 @@ private fun BackupFailureKind.toStringRes(): Int = when (this) {
     BackupFailureKind.CONFLICTING_REFERENCE -> R.string.backup_error_conflicting_reference
     BackupFailureKind.WRITE_FAILED -> R.string.backup_error_write
     BackupFailureKind.EXPORT_TOO_LARGE -> R.string.backup_error_export_too_large
+    BackupFailureKind.INSUFFICIENT_STORAGE -> R.string.backup_error_insufficient_storage
+    BackupFailureKind.INTEGRITY_MISMATCH -> R.string.backup_error_integrity_mismatch
+    BackupFailureKind.STALE_PREVIEW -> R.string.backup_error_stale_preview
+    BackupFailureKind.COMMIT_UNCERTAIN -> R.string.backup_error_commit_uncertain
     BackupFailureKind.TRANSACTION_FAILED -> R.string.backup_error_transaction
     BackupFailureKind.SCHEDULING_WARNING -> R.string.backup_warning_schedule
 }

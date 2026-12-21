@@ -18,7 +18,12 @@ internal class AndroidKeystoreTmdbCredentialCipher @Inject constructor() : TmdbC
     override fun encrypt(value: String): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-        val encrypted = cipher.doFinal(value.toByteArray(StandardCharsets.UTF_8))
+        val plainBytes = value.toByteArray(StandardCharsets.UTF_8)
+        val encrypted = try {
+            cipher.doFinal(plainBytes)
+        } finally {
+            plainBytes.fill(0)
+        }
 
         return ByteArrayOutputStream().use { bytes ->
             DataOutputStream(bytes).use { output ->
@@ -46,7 +51,12 @@ internal class AndroidKeystoreTmdbCredentialCipher @Inject constructor() : TmdbC
 
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
-        return String(cipher.doFinal(encrypted), StandardCharsets.UTF_8)
+        val plainBytes = cipher.doFinal(encrypted)
+        return try {
+            String(plainBytes, StandardCharsets.UTF_8)
+        } finally {
+            plainBytes.fill(0)
+        }
     }
 
     override fun deleteKey() {

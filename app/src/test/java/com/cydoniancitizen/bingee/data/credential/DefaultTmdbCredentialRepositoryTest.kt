@@ -20,6 +20,45 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class DefaultTmdbCredentialRepositoryTest {
     @Test
+    fun localRefreshDuringRemoteValidationKeepsValidationAndCommitsOnce() = runTest {
+        val store = FakeStore()
+        val response = CompletableDeferred<AppResult<Unit>>()
+        val repository = repository(store, DeferredRemoteValidator(response, CompletableDeferred()))
+        repository.refreshLocalStatus()
+        val request = async { repository.validateAndSave("fake_candidate") }
+        runCurrent()
+
+        repository.refreshLocalStatus()
+        assertEquals(TmdbCredentialStatus.Validating(false), repository.status.value)
+        assertEquals(0, store.saveCount)
+
+        response.complete(AppResult.Success(Unit))
+        assertEquals(AppResult.Success(Unit), request.await())
+        assertTrue(store.matches("fake_candidate"))
+        assertEquals(1, store.saveCount)
+        assertEquals(TmdbCredentialStatus.Valid, repository.status.value)
+    }
+
+    @Test
+    fun localRefreshDuringWriteObservesTheCommittedCredential() = runTest {
+        val saveGate = CompletableDeferred<Unit>()
+        val store = FakeStore(saveGate = saveGate)
+        val repository = repository(store)
+        val request = async { repository.validateAndSave("fake_candidate") }
+        runCurrent()
+        val refresh = async { repository.refreshLocalStatus() }
+        runCurrent()
+        assertEquals(TmdbCredentialStatus.Validating(false), repository.status.value)
+
+        saveGate.complete(Unit)
+        assertEquals(AppResult.Success(Unit), request.await())
+        refresh.await()
+        assertTrue(store.matches("fake_candidate"))
+        assertEquals(1, store.saveCount)
+        assertEquals(TmdbCredentialStatus.Valid, repository.status.value)
+    }
+
+    @Test
     fun callerCancellationRestoresStableStatusAndAllowsAnotherValidation() = runTest {
         listOf(false, true).forEach { hasExisting ->
             val store = FakeStore(if (hasExisting) TmdbCredential("fake_existing") else null)
@@ -86,6 +125,22 @@ class DefaultTmdbCredentialRepositoryTest {
             repository.refreshLocalStatus()
             assertEquals(stable, repository.status.value)
         }
+    }
+
+    @Test
+    fun rollbackPreservesExistingCredentialBeforeAnyLocalStatusRefresh() = runTest {
+        val store = FakeStore(
+            TmdbCredential("fake_existing"),
+            saveGate = CompletableDeferred(),
+            writeBeforeSaveGate = true
+        )
+        val repository = repository(store)
+        val request = async { repository.validateAndSave("fake_replacement") }
+        runCurrent()
+
+        assertTrue(store.matches("fake_replacement"))
+        request.cancelAndJoin()
+        assertTrue(store.matches("fake_existing"))
     }
 
     @Test
@@ -187,6 +242,26 @@ class DefaultTmdbCredentialRepositoryTest {
     }
 
     @Test
+    fun removalDuringStoredCredentialReadPreventsRevalidationFromRestoringIt() = runTest {
+        val readGate = CompletableDeferred<Unit>()
+        val store = FakeStore(TmdbCredential("fake_existing"), readGate = readGate)
+        val remote = QueueRemoteValidator()
+        val repository = repository(store, remote)
+        val request = async { repository.revalidateStored() }
+        runCurrent()
+        val removal = async { repository.remove() }
+        runCurrent()
+
+        readGate.complete(Unit)
+        assertEquals(AppResult.Success(Unit), removal.await())
+        request.join()
+        assertTrue(request.isCancelled)
+        assertFalse(store.hasCredential())
+        assertEquals(0, remote.calls)
+        assertEquals(TmdbCredentialStatus.NotConfigured, repository.status.value)
+    }
+
+    @Test
     fun staleConcurrentValidationCannotOverwriteNewerCredential() = runTest {
         val first = CompletableDeferred<AppResult<Unit>>()
         val second = CompletableDeferred<AppResult<Unit>>()
@@ -201,7 +276,8 @@ class DefaultTmdbCredentialRepositoryTest {
         second.complete(AppResult.Success(Unit))
         runCurrent()
         first.complete(AppResult.Success(Unit))
-        oldRequest.await()
+        oldRequest.join()
+        assertTrue(oldRequest.isCancelled)
         newRequest.await()
 
         assertEquals(1, store.saveCount)
@@ -220,8 +296,9 @@ class DefaultTmdbCredentialRepositoryTest {
         runCurrent()
         repository.cancelValidation()
         saveGate.complete(Unit)
-        request.await()
+        request.join()
 
+        assertTrue(request.isCancelled)
         assertFalse(store.hasCredential())
         assertEquals(TmdbCredentialStatus.NotConfigured, repository.status.value)
     }
@@ -238,8 +315,9 @@ class DefaultTmdbCredentialRepositoryTest {
         val removal = async { repository.remove() }
         runCurrent()
         saveGate.complete(Unit)
-        replacement.await()
+        replacement.join()
 
+        assertTrue(replacement.isCancelled)
         assertEquals(AppResult.Success(Unit), removal.await())
         assertFalse(store.hasCredential())
         assertEquals(TmdbCredentialStatus.NotConfigured, repository.status.value)
@@ -261,8 +339,9 @@ class DefaultTmdbCredentialRepositoryTest {
         val newer = async { repository.validateAndSave("fake_newer") }
         runCurrent()
         saveGate.complete(Unit)
-        stale.await()
+        stale.join()
 
+        assertTrue(stale.isCancelled)
         assertEquals(AppResult.Failure(AppError.NetworkUnavailable), newer.await())
         assertTrue(store.matches("fake_existing"))
         assertEquals(
@@ -271,14 +350,42 @@ class DefaultTmdbCredentialRepositoryTest {
         )
     }
 
+    @Test
+    fun explicitReplacementRecoversUnreadableStoreAfterValidSession() = runTest {
+        val store = FakeStore(TmdbCredential("fake_existing"))
+        val repository = repository(store, QueueRemoteValidator(AppResult.Success(Unit)))
+        repository.refreshLocalStatus()
+        assertEquals(TmdbCredentialStatus.Valid, repository.status.value)
+
+        store.readFailure = true
+        assertEquals(AppResult.Success(Unit), repository.validateAndSave("fake_recovered"))
+        assertTrue(store.matches("fake_recovered"))
+        assertEquals(TmdbCredentialStatus.Valid, repository.status.value)
+    }
+
+    @Test
+    fun cancellingValidationBeforeLocalRefreshRestoresValidStatusWhenStored() = runTest {
+        val gate = CompletableDeferred<AppResult<Unit>>()
+        val store = FakeStore(TmdbCredential("fake_existing"))
+        val repository = repository(store, DeferredRemoteValidator(gate, CompletableDeferred()))
+
+        val request = async { repository.validateAndSave("fake_replacement") }
+        runCurrent()
+        assertEquals(TmdbCredentialStatus.Validating(hasStoredCredential = true), repository.status.value)
+
+        request.cancelAndJoin()
+        assertEquals(TmdbCredentialStatus.Valid, repository.status.value)
+    }
+
     private fun repository(store: FakeStore, remote: TmdbCredentialRemoteValidator = QueueRemoteValidator()) =
         DefaultTmdbCredentialRepository(store, TmdbCredentialValidator(), remote)
 
     private class FakeStore(
         private var credential: TmdbCredential? = null,
-        private val readFailure: Boolean = false,
+        var readFailure: Boolean = false,
         private val saveGate: CompletableDeferred<Unit>? = null,
-        private val writeBeforeSaveGate: Boolean = false
+        private val writeBeforeSaveGate: Boolean = false,
+        private val readGate: CompletableDeferred<Unit>? = null
     ) : TmdbCredentialStore {
         var saveCount = 0
         var deleteCount = 0
@@ -286,7 +393,9 @@ class DefaultTmdbCredentialRepositoryTest {
         override suspend fun read(): AppResult<TmdbCredential?> = if (readFailure) {
             AppResult.Failure(AppError.CorruptedData)
         } else {
-            AppResult.Success(credential)
+            val snapshot = credential
+            readGate?.await()
+            AppResult.Success(snapshot)
         }
 
         override suspend fun save(credential: TmdbCredential): AppResult<Unit> {

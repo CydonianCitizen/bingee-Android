@@ -36,18 +36,21 @@ internal class ReleaseEventProjector @Inject constructor() {
         }
     }
 
-    fun season(season: Season, updatedAt: Instant): ProjectedReleaseEvent? = season.airDate?.let { date ->
-        ProjectedReleaseEvent(
-            identity = ReleaseSubjectIdentity(
-                source = season.externalRef.source,
-                subjectType = ReleaseSubjectType.SEASON,
-                externalId = season.externalRef.externalId,
-                eventType = ReleaseEventType.SEASON_PREMIERE
-            ),
-            eventDate = date,
-            projectedAt = updatedAt,
-            sourceMetadataUpdatedAt = updatedAt
-        )
+    fun season(season: Season, updatedAt: Instant): ProjectedReleaseEvent? {
+        val seasonRef = season.externalRef ?: return null
+        return season.airDate?.let { date ->
+            ProjectedReleaseEvent(
+                identity = ReleaseSubjectIdentity(
+                    source = seasonRef.source,
+                    subjectType = ReleaseSubjectType.SEASON,
+                    externalId = seasonRef.externalId,
+                    eventType = ReleaseEventType.SEASON_PREMIERE
+                ),
+                eventDate = date,
+                projectedAt = updatedAt,
+                sourceMetadataUpdatedAt = updatedAt
+            )
+        }
     }
 
     fun episode(episode: Episode, updatedAt: Instant): ProjectedReleaseEvent? = episode.airDate?.let { date ->

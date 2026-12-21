@@ -446,7 +446,22 @@ class WatchedStatisticsTest {
         assertEquals(45L, stats.monthlyViewing.months[0].seriesMinutes)
         assertEquals(45L, stats.monthlyViewing.months[1].seriesMinutes)
         assertEquals(0L, stats.monthlyViewing.months[7].totalMinutes)
-        assertEquals(listOf(2026), stats.monthlyViewing.availableYears)
+        assertEquals(2026..2026, stats.monthlyViewing.availableYears)
+    }
+
+    @Test
+    fun isolatedAncientWatchKeepsEmptyDecadesSelectableWithOnlyRangeEndpoints() {
+        val entries = listOf(
+            movie("ancient", Instant.EPOCH, LocalDate.MIN, runtimeMinutes = 80),
+            movie("recent", instant("1985-06-05T00:00:00Z"), runtimeMinutes = 95)
+        )
+        val today = LocalDate.of(2026, 8, 17)
+        val ancient = calculateWatchedStatistics(entries, zone, today, LocalDate.MIN.year).monthlyViewing
+        assertEquals(LocalDate.MIN.year..2026, ancient.availableYears)
+        assertEquals(80L, ancient.months.first().movieMinutes)
+        val empty = calculateWatchedStatistics(entries, zone, today, 1930).monthlyViewing
+        assertEquals(1930, empty.selectedYear)
+        assertEquals(0L, empty.months.sumOf { it.totalMinutes })
     }
 
     @Test
@@ -460,7 +475,7 @@ class WatchedStatisticsTest {
             2025
         )
 
-        assertEquals(listOf(2026, 2025, 2024), stats.monthlyViewing.availableYears)
+        assertEquals(2024..2026, stats.monthlyViewing.availableYears)
         assertEquals(2025, stats.monthlyViewing.selectedYear)
         assertTrue(stats.monthlyViewing.months.all { it.totalMinutes == 0L })
     }
@@ -475,7 +490,7 @@ class WatchedStatisticsTest {
         )
 
         assertEquals(80L, stats.seriesWatchTimeMinutes)
-        assertEquals(listOf(2026), stats.monthlyViewing.availableYears)
+        assertEquals(2026..2026, stats.monthlyViewing.availableYears)
         assertTrue(stats.monthlyViewing.months.all { it.totalMinutes == 0L })
     }
 
@@ -611,7 +626,7 @@ class WatchedStatisticsTest {
         ).monthlyViewing
 
         assertEquals(2026, stats.selectedYear)
-        assertEquals(listOf(2026, 2025, 2024), stats.availableYears)
+        assertEquals(2024..2026, stats.availableYears)
         assertEquals(90L, stats.months[0].movieMinutes)
         assertEquals(90L, stats.months.sumOf { it.totalMinutes })
     }
@@ -731,6 +746,78 @@ class WatchedStatisticsTest {
         personalRatingUpdatedAt = ratingUpdatedAt,
         genres = genres
     )
+
+    @Test
+    fun viewingDurationFormattingCoversZeroCompletePartialAndUnavailableStates() {
+        val labels = ViewingDurationLabels(day = "d", hour = "h", minute = "m")
+        assertEquals(
+            FormattedViewingDuration("0m", isPartial = false),
+            formatViewingDuration(0L, isIncomplete = false, labels = labels, unavailableLabel = "Unavailable")
+        )
+        assertEquals(
+            FormattedViewingDuration("13d 1h 9m", isPartial = false),
+            formatViewingDuration(18_789L, isIncomplete = false, labels = labels, unavailableLabel = "Unavailable")
+        )
+        val partial = formatViewingDuration(
+            18_789L,
+            isIncomplete = true,
+            labels = labels,
+            unavailableLabel = "Unavailable"
+        )
+        assertEquals(FormattedViewingDuration("13d 1h 9m", isPartial = true), partial)
+        assertEquals("13d 1h 9m (Partial duration)", partial.withPartialNote("Partial duration"))
+        assertEquals(
+            FormattedViewingDuration("Unavailable", isPartial = false),
+            formatViewingDuration(0L, isIncomplete = true, labels = labels, unavailableLabel = "Unavailable")
+        )
+    }
+
+    @Test
+    fun watchTimeTransitionsProgressivelyFromUnavailableToPartialToComplete() {
+        val today = LocalDate.of(2026, 12, 21)
+        val watchedAt = instant("2026-12-10T10:00:00Z")
+        val noRuntime = calculateWatchedStatistics(
+            listOf(
+                movie("m1", watchedAt = watchedAt, runtimeMinutes = null),
+                movie("m2", watchedAt = watchedAt, runtimeMinutes = null)
+            ),
+            zone,
+            today,
+            2026
+        )
+        assertEquals(0L, noRuntime.movieWatchTimeMinutes)
+        assertTrue(noRuntime.movieWatchTimeIncomplete)
+        assertEquals(0L, noRuntime.monthlyViewing.months[11].movieMinutes)
+        assertTrue(noRuntime.monthlyViewing.months[11].movieTimeIncomplete)
+
+        val partial = calculateWatchedStatistics(
+            listOf(
+                movie("m1", watchedAt = watchedAt, runtimeMinutes = 120),
+                movie("m2", watchedAt = watchedAt, runtimeMinutes = null)
+            ),
+            zone,
+            today,
+            2026
+        )
+        assertEquals(120L, partial.movieWatchTimeMinutes)
+        assertTrue(partial.movieWatchTimeIncomplete)
+        assertEquals(120L, partial.monthlyViewing.months[11].movieMinutes)
+        assertTrue(partial.monthlyViewing.months[11].movieTimeIncomplete)
+
+        val complete = calculateWatchedStatistics(
+            listOf(
+                movie("m1", watchedAt = watchedAt, runtimeMinutes = 120),
+                movie("m2", watchedAt = watchedAt, runtimeMinutes = 95)
+            ),
+            zone,
+            today,
+            2026
+        )
+        assertEquals(215L, complete.movieWatchTimeMinutes)
+        assertFalse(complete.movieWatchTimeIncomplete)
+        assertEquals(215L, complete.monthlyViewing.months[11].movieMinutes)
+        assertFalse(complete.monthlyViewing.months[11].movieTimeIncomplete)
+    }
 
     private fun instant(value: String): Instant = Instant.parse(value)
 }

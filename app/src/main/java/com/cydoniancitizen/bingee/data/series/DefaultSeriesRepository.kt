@@ -7,7 +7,11 @@ import com.cydoniancitizen.bingee.core.model.MediaSource
 import com.cydoniancitizen.bingee.core.result.AppError
 import com.cydoniancitizen.bingee.core.result.AppResult
 import com.cydoniancitizen.bingee.data.CacheFreshnessPolicy
+import com.cydoniancitizen.bingee.data.InFlightCoalescer
 import com.cydoniancitizen.bingee.data.calendar.MetadataCalendarStore
+import com.cydoniancitizen.bingee.data.catchPersistence
+import com.cydoniancitizen.bingee.data.importexport.RestoreGeneration
+import com.cydoniancitizen.bingee.data.importexport.StaleRestoreGenerationException
 import com.cydoniancitizen.bingee.data.library.local.SeriesDao
 import com.cydoniancitizen.bingee.data.settings.AppearancePreferences
 import com.cydoniancitizen.bingee.data.settings.toTmdbLanguageTag
@@ -19,13 +23,10 @@ import java.time.Clock
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 @Singleton
 internal class DefaultSeriesRepository @Inject constructor(
@@ -35,10 +36,10 @@ internal class DefaultSeriesRepository @Inject constructor(
     private val freshnessPolicy: CacheFreshnessPolicy,
     private val clock: Clock,
     private val dateSource: CalendarDateSource,
-    private val appearancePreferences: AppearancePreferences
+    private val appearancePreferences: AppearancePreferences,
+    private val restoreGeneration: RestoreGeneration = RestoreGeneration()
 ) : SeriesRepository {
-    private val inFlightLock = Mutex()
-    private val inFlight = mutableMapOf<SeasonRefreshKey, CompletableDeferred<AppResult<Unit>>>()
+    private val inFlight = InFlightCoalescer<SeasonRefreshKey, AppResult<Unit>>()
 
     override fun observeSeasons(tmdbId: Long): Flow<AppResult<List<CachedSeason>>> {
         val seriesRef = tmdbReferenceOrNull(tmdbId) ?: return flowOf(AppResult.Failure(AppError.InvalidInput))
@@ -57,25 +58,8 @@ internal class DefaultSeriesRepository @Inject constructor(
     override suspend fun refreshSeason(tmdbId: Long, seasonNumber: Int, force: Boolean): AppResult<Unit> {
         val seriesRef = tmdbReferenceOrNull(tmdbId) ?: return AppResult.Failure(AppError.InvalidInput)
         if (seasonNumber < 0) return AppResult.Failure(AppError.InvalidInput)
-        val key = SeasonRefreshKey(tmdbId, seasonNumber)
-        val mine = CompletableDeferred<AppResult<Unit>>()
-        val existing = inFlightLock.withLock {
-            inFlight[key]?.also { return@withLock it }
-            inFlight[key] = mine
-            null
-        }
-        if (existing != null) return existing.await()
-        return try {
-            val result = refreshOwned(seriesRef, tmdbId, seasonNumber, force)
-            mine.complete(result)
-            result
-        } catch (cancelled: CancellationException) {
-            mine.cancel(cancelled)
-            throw cancelled
-        } finally {
-            inFlightLock.withLock {
-                if (inFlight[key] === mine) inFlight.remove(key)
-            }
+        return inFlight.run(SeasonRefreshKey(tmdbId, seasonNumber, force)) {
+            refreshOwned(seriesRef, tmdbId, seasonNumber, force)
         }
     }
 
@@ -85,6 +69,10 @@ internal class DefaultSeriesRepository @Inject constructor(
         seasonNumber: Int,
         force: Boolean
     ): AppResult<Unit> {
+        val startedGeneration = restoreGeneration.currentIdentity
+        if (startedGeneration.activeRestores > 0) {
+            return AppResult.Failure(AppError.LocalStorageFailure)
+        }
         val freshness = try {
             val language = appearancePreferences.getEffectiveTmdbLanguage()
             seriesDao.getSeasonForSeries(seriesRef.source, seriesRef.externalId, seasonNumber)
@@ -99,28 +87,30 @@ internal class DefaultSeriesRepository @Inject constructor(
         if (!force && freshness == CacheFreshness.FRESH) return AppResult.Success(Unit)
         val remoteResult = remote.load(tmdbId, seasonNumber)
         if (remoteResult is AppResult.Failure) return remoteResult
+        if (!restoreGeneration.isSameGeneration(startedGeneration)) {
+            return AppResult.Failure(AppError.LocalStorageFailure)
+        }
         val payload = (remoteResult as AppResult.Success).value
-        if (payload.season.seriesRef != seriesRef || payload.season.seasonNumber != seasonNumber) {
+        if (payload.season.seriesRef != seriesRef || payload.season.seasonNumber != seasonNumber ||
+            payload.episodes.size < payload.season.episodeCount
+        ) {
             return AppResult.Failure(AppError.InvalidRemoteResponse)
         }
         return try {
             val fetchedAt = clock.instant()
-            metadataStore.storeSeason(seriesRef, payload, fetchedAt)
+            metadataStore.storeSeason(seriesRef, payload, fetchedAt, expectedGeneration = startedGeneration)
             AppResult.Success(Unit)
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: StaleRestoreGenerationException) {
+            AppResult.Failure(AppError.LocalStorageFailure)
         } catch (throwable: Throwable) {
             AppResult.Failure(throwable.toPersistenceError())
         }
     }
 
-    private data class SeasonRefreshKey(val tmdbId: Long, val seasonNumber: Int)
+    private data class SeasonRefreshKey(val tmdbId: Long, val seasonNumber: Int, val force: Boolean)
 }
 
 private fun tmdbReferenceOrNull(tmdbId: Long): ExternalMediaRef? =
     tmdbId.takeIf { it > 0 }?.let { ExternalMediaRef(MediaSource.TMDB, it.toString()) }
-
-private fun <T> Flow<AppResult<T>>.catchPersistence(): Flow<AppResult<T>> = catch { throwable ->
-    if (throwable is CancellationException) throw throwable
-    emit(AppResult.Failure(throwable.toPersistenceError()))
-}

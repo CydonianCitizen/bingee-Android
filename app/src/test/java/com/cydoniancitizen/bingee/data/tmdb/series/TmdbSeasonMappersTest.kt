@@ -27,8 +27,8 @@ class TmdbSeasonMappersTest {
 
         assertEquals(listOf(0, 1, 2), mapped.map { it.seasonNumber })
         assertNull(mapped.first().name)
-        assertEquals("10", mapped.first().externalRef.externalId)
-        assertEquals(MediaSource.TMDB, mapped.first().externalRef.source)
+        assertEquals("10", mapped.first().externalRef?.externalId)
+        assertEquals(MediaSource.TMDB, mapped.first().externalRef?.source)
         assertEquals(LocalDate.of(2020, 1, 2), mapped[1].airDate)
         assertEquals(0, mapped[2].episodeCount)
         assertNull(mapped[2].airDate)
@@ -65,7 +65,7 @@ class TmdbSeasonMappersTest {
         assertEquals(LocalDate.of(2027, 1, 1), payload.episodes[1].airDate)
         assertEquals("100", payload.episodes.first().externalRef.externalId)
         assertEquals(seriesRef, payload.episodes.first().seriesRef)
-        assertEquals("900", payload.episodes.first().seasonRef.externalId)
+        assertEquals("900", payload.episodes.first().seasonRef?.externalId)
         assertEquals(7, payload.season.episodeCount)
     }
 

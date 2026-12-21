@@ -28,6 +28,7 @@ import org.junit.runner.RunWith
 class TvTimeImportStoreTest {
     private lateinit var database: BingeeDatabase
     private lateinit var store: TvTimeImportStore
+    private val generation = com.cydoniancitizen.bingee.data.importexport.RestoreGeneration()
     private val createdAt = Instant.parse("2024-01-01T00:00:00Z")
     private val watchedAt = Instant.parse("2024-02-03T04:05:06Z")
 
@@ -43,7 +44,8 @@ class TvTimeImportStoreTest {
             importProgressDao = database.importProgressDao(),
             provenanceDao = database.importProvenanceDao(),
             releaseEventDao = database.releaseEventDao(),
-            projector = ReleaseEventProjector()
+            projector = ReleaseEventProjector(),
+            restoreGeneration = generation
         )
     }
 
@@ -55,6 +57,7 @@ class TvTimeImportStoreTest {
         val plan = moviePlan("movie-uuid", "Imported Movie", "101", watchedAt)
 
         val first = store.import(plan)
+        assertEquals(1L, generation.personalMutationVersion)
         assertTrue(first is com.cydoniancitizen.bingee.core.result.AppResult.Success)
         assertEquals(1, count("media_entries"))
         assertEquals(1, count("library_entries"))
@@ -180,6 +183,7 @@ class TvTimeImportStoreTest {
         val plan = moviePlan("movie-uuid", "Imported Movie", "101", watchedAt)
         val preview = store.preview(plan)
         val first = store.import(plan)
+        assertEquals(1L, generation.personalMutationVersion)
         assertTrue(first is com.cydoniancitizen.bingee.core.result.AppResult.Success)
         val countsBefore = listOf(count("media_entries"), count("library_entries"), count("movie_watch_progress"))
 
@@ -250,6 +254,59 @@ class TvTimeImportStoreTest {
         details = MediaDetails(ExternalMediaRef(MediaSource.TMDB, id), MediaType.MOVIE, title),
         seasons = emptyList()
     )
+
+    @Test
+    fun importingAllRegularAiredEpisodesReconcilesSeriesCompletion() = runBlocking {
+        val seriesRef = ExternalMediaRef(MediaSource.TMDB, "301")
+        val seasonRef = ExternalMediaRef(MediaSource.TMDB, "302")
+        val episodeRef = ExternalMediaRef(MediaSource.TMDB, "303")
+        val season =
+            Season(seriesRef, seasonRef, 1, "Season 1", airDate = LocalDate.parse("2024-05-01"), episodeCount = 1)
+        val episode = Episode(seriesRef, seasonRef, episodeRef, 1, 1, "Ep 1", airDate = LocalDate.parse("2024-05-02"))
+        val plan = TvTimeImportPlan(
+            profileId = TV_TIME_PROFILE_ID,
+            confirmedAt = Instant.parse("2026-01-01T00:00:00Z"),
+            media = listOf(
+                TvTimeMediaImportChange(
+                    source = TvTimeMediaImportSource(
+                        title = "Complete Show",
+                        createdAt = createdAt,
+                        watchedAt = null,
+                        identities = listOf(ImportedSourceIdentity(ImportedIdentityNamespace.TVDB, "9301"))
+                    ),
+                    candidate = TmdbImportCandidate(
+                        seriesRef,
+                        MediaType.SERIES,
+                        "Complete Show",
+                        null,
+                        2024,
+                        null,
+                        null
+                    ),
+                    details = MediaDetails(seriesRef, MediaType.SERIES, "Complete Show"),
+                    seasons = listOf(season)
+                )
+            ),
+            episodes = listOf(
+                TvTimeEpisodeImportChange(
+                    source = TvTimeEpisodeImportSource(
+                        title = "Ep 1",
+                        watchedAt = watchedAt,
+                        identities = listOf(ImportedSourceIdentity(ImportedIdentityNamespace.TVDB, "9303"))
+                    ),
+                    episode = episode,
+                    season = season
+                )
+            ),
+            skippedRecordIds = emptyList(),
+            invalidRecordCount = 0,
+            unsupported = com.cydoniancitizen.bingee.data.imports.model.ImportedUnsupportedFields()
+        )
+
+        val result = store.import(plan)
+        assertTrue(result is com.cydoniancitizen.bingee.core.result.AppResult.Success)
+        assertEquals(1, count("series_watch_progress"))
+    }
 
     private fun fullPlan(): TvTimeImportPlan {
         val seriesRef = ExternalMediaRef(MediaSource.TMDB, "201")

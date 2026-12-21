@@ -14,14 +14,35 @@ import java.time.Instant
 import java.time.LocalDate
 import kotlinx.coroutines.flow.Flow
 
+private const val HAS_PROVIDER_METADATA_SQL = """
+CASE WHEN EXISTS (
+    SELECT 1
+    FROM media_details
+    WHERE media_details.local_media_id = media_entries.local_media_id
+      AND media_details.details_fetched_at IS NOT NULL
+) OR EXISTS (
+    SELECT 1
+    FROM seasons
+    WHERE seasons.local_media_id = media_entries.local_media_id
+      AND seasons.external_id IS NOT NULL
+) THEN 1 ELSE 0 END
+"""
+
 private const val HAS_SUFFICIENT_REGULAR_SEASON_COVERAGE_SQL = """
-CASE WHEN NOT EXISTS (
+CASE WHEN EXISTS (
+    SELECT 1
+    FROM seasons
+    WHERE seasons.local_media_id = media_entries.local_media_id
+      AND seasons.season_number > 0
+      AND seasons.external_id IS NOT NULL
+) AND NOT EXISTS (
     SELECT 1
     FROM seasons
     WHERE seasons.local_media_id = media_entries.local_media_id
       AND seasons.season_number > 0
       AND (
-          seasons.episode_count != (
+          seasons.external_id IS NULL
+          OR seasons.episode_count != (
               SELECT COUNT(*)
               FROM episodes
               WHERE episodes.local_season_id = seasons.local_season_id
@@ -29,6 +50,37 @@ CASE WHEN NOT EXISTS (
           OR (seasons.episode_count = 0 AND seasons.is_known_empty = 0)
       )
 ) THEN 1 ELSE 0 END
+"""
+
+private const val PERSONAL_MEDIA_IDS_SQL = """
+    SELECT local_media_id FROM library_entries
+    UNION SELECT local_media_id FROM media_ratings
+    UNION SELECT local_media_id FROM movie_watch_progress
+    UNION SELECT local_media_id FROM series_watch_progress
+    UNION SELECT local_media_id FROM series_state_overrides
+    UNION SELECT local_media_id FROM media_entries WHERE is_favorite = 1
+    UNION SELECT seasons.local_media_id
+          FROM episode_watch_progress
+          INNER JOIN episodes USING(local_episode_id)
+          INNER JOIN seasons USING(local_season_id)
+"""
+
+private const val MISSING_METADATA_PREDICATE_SQL = """
+(
+    media_details.local_media_id IS NULL
+    OR EXISTS (
+        SELECT 1
+        FROM seasons
+        WHERE seasons.local_media_id = media_entries.local_media_id
+          AND seasons.is_known_empty = 0
+          AND (
+              seasons.episodes_fetched_at IS NULL
+              OR seasons.episode_count > (
+                  SELECT COUNT(*) FROM episodes WHERE episodes.local_season_id = seasons.local_season_id
+              )
+          )
+    )
+)
 """
 
 @Dao
@@ -75,6 +127,7 @@ internal abstract class LibraryDao {
         @ColumnInfo(name = "trackable_episodes") val trackableEpisodes: Int,
         @ColumnInfo(name = "completed_seasons") val completedSeasons: Int,
         @ColumnInfo(name = "trackable_seasons") val trackableSeasons: Int,
+        @ColumnInfo(name = "has_provider_metadata") val hasProviderMetadata: Boolean,
         @ColumnInfo(name = "has_sufficient_coverage") val hasSufficientCoverage: Boolean,
         @ColumnInfo(name = "is_abandoned") val isAbandoned: Boolean,
         @ColumnInfo(name = "last_progress_at") val lastProgressAt: Instant?,
@@ -96,6 +149,7 @@ internal abstract class LibraryDao {
         @ColumnInfo(name = "trackable_episodes") val trackableEpisodes: Int,
         @ColumnInfo(name = "completed_seasons") val completedSeasons: Int,
         @ColumnInfo(name = "trackable_seasons") val trackableSeasons: Int,
+        @ColumnInfo(name = "has_provider_metadata") val hasProviderMetadata: Boolean,
         @ColumnInfo(name = "has_sufficient_coverage") val hasSufficientCoverage: Boolean,
         @ColumnInfo(name = "is_abandoned") val isAbandoned: Boolean,
         @ColumnInfo(name = "last_progress_at") val lastProgressAt: Instant?,
@@ -147,7 +201,7 @@ internal abstract class LibraryDao {
         SELECT external_refs.*
         FROM external_refs
         INNER JOIN library_entries USING(local_media_id)
-        ORDER BY external_refs.source, external_refs.external_id
+        ORDER BY external_refs.is_alias, external_refs.source, external_refs.external_id
         """
     )
     abstract fun observeMembershipRefs(): Flow<List<ExternalRefEntity>>
@@ -182,11 +236,11 @@ internal abstract class LibraryDao {
                COALESCE(regular_episode_activity.watched_regular_episodes_without_runtime, 0) AS watched_regular_episodes_without_runtime
         FROM media_entries
         INNER JOIN external_refs AS selected_ref
-          ON selected_ref.local_media_id = media_entries.local_media_id
+          ON selected_ref.local_media_id = media_entries.local_media_id AND selected_ref.is_alias = 0
          AND NOT EXISTS (
              SELECT 1
              FROM external_refs AS earlier_ref
-             WHERE earlier_ref.local_media_id = selected_ref.local_media_id
+             WHERE earlier_ref.local_media_id = selected_ref.local_media_id AND earlier_ref.is_alias = 0
                 AND (
                     earlier_ref.source = 'TMDB' AND selected_ref.source <> 'TMDB'
                     OR (
@@ -307,6 +361,7 @@ internal abstract class LibraryDao {
                            AND (episodes.air_date IS NULL OR episodes.air_date <= :today)
                            AND episode_watch_progress.local_episode_id IS NULL
                      )
+                     AND seasons.external_id IS NOT NULL
                      AND seasons.episode_count = (
                          SELECT COUNT(*)
                          FROM episodes
@@ -324,6 +379,7 @@ internal abstract class LibraryDao {
                            AND (episodes.air_date IS NULL OR episodes.air_date <= :today)
                      )
                ) AS trackable_seasons,
+               $HAS_PROVIDER_METADATA_SQL AS has_provider_metadata,
                $HAS_SUFFICIENT_REGULAR_SEASON_COVERAGE_SQL AS has_sufficient_coverage,
                CASE WHEN EXISTS (
                    SELECT 1 FROM series_state_overrides
@@ -416,7 +472,7 @@ internal abstract class LibraryDao {
         FROM media_entries
         INNER JOIN library_entries USING(local_media_id)
         INNER JOIN external_refs USING(local_media_id)
-        WHERE external_refs.source = :source
+        WHERE external_refs.source = :source AND external_refs.is_alias = 0
           AND media_entries.media_type = 'SERIES'
           AND EXISTS (
               SELECT 1
@@ -437,16 +493,21 @@ internal abstract class LibraryDao {
 
     @Query(
         """
+        WITH personal_media AS ($PERSONAL_MEDIA_IDS_SQL)
         SELECT media_entries.local_media_id, external_refs.source, external_refs.external_id,
                media_entries.media_type
-        FROM library_entries
+        FROM personal_media
         INNER JOIN media_entries USING(local_media_id)
-        INNER JOIN external_refs USING(local_media_id)
+        INNER JOIN external_refs ON external_refs.local_media_id = media_entries.local_media_id AND external_refs.is_alias = 0
+        LEFT JOIN library_entries USING(local_media_id)
         LEFT JOIN media_details USING(local_media_id)
         LEFT JOIN background_refresh_attempts USING(local_media_id)
+        WHERE background_refresh_attempts.next_retry_at IS NULL
+           OR rtrim(background_refresh_attempts.next_retry_at, 'Z') <= rtrim(:attemptedAt, 'Z')
         ORDER BY CASE WHEN background_refresh_attempts.attempted_at IS NULL THEN 0 ELSE 1 END ASC,
                  background_refresh_attempts.attempted_at ASC,
                  CASE WHEN media_details.details_fetched_at IS NULL THEN 0 ELSE 1 END ASC,
+                 CASE WHEN library_entries.local_media_id IS NOT NULL THEN 0 ELSE 1 END ASC,
                  media_details.details_fetched_at ASC,
                  media_entries.metadata_updated_at ASC,
                  external_refs.source ASC,
@@ -455,24 +516,212 @@ internal abstract class LibraryDao {
         LIMIT :limit
         """
     )
-    protected abstract suspend fun getBackgroundRefreshCandidates(limit: Int): List<BackgroundRefreshCandidateRow>
+    protected abstract suspend fun getBackgroundRefreshCandidates(
+        limit: Int,
+        attemptedAt: Instant
+    ): List<BackgroundRefreshCandidateRow>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     protected abstract suspend fun upsertBackgroundRefreshAttempts(attempts: List<BackgroundRefreshAttemptEntity>)
 
     /**
-     * Picks the least recently attempted titles and records the attempt in the same transaction, so a
-     * failing, cancelled, or retried batch moves behind the rest and every title is reached in turn.
+     * Picks the least recently attempted titles with personal state (including outside the Library)
+     * and records the attempt in the same transaction, so a failing, cancelled, or retried batch
+     * moves behind the rest and every title is reached in turn.
      */
     @Transaction
     open suspend fun claimBackgroundRefreshCandidates(
         limit: Int,
         attemptedAt: Instant
     ): List<BackgroundRefreshCandidateRow> {
-        val candidates = getBackgroundRefreshCandidates(limit)
+        val candidates = getBackgroundRefreshCandidates(limit, attemptedAt)
         upsertBackgroundRefreshAttempts(candidates.map { BackgroundRefreshAttemptEntity(it.localMediaId, attemptedAt) })
         return candidates
     }
+
+    @Transaction
+    open suspend fun recordBackgroundRefreshOutcome(
+        source: MediaSource,
+        mediaType: MediaType,
+        externalId: String,
+        attemptedAt: Instant,
+        lastError: String?,
+        nextRetryAt: Instant?
+    ): Boolean {
+        val media = getMediaByExternalRef(source, mediaType, externalId) ?: return false
+        upsertBackgroundRefreshAttempts(
+            listOf(
+                BackgroundRefreshAttemptEntity(
+                    localMediaId = media.localMediaId,
+                    attemptedAt = attemptedAt,
+                    lastError = lastError,
+                    nextRetryAt = nextRetryAt
+                )
+            )
+        )
+        return true
+    }
+
+    @Query(
+        """
+        WITH personal_media AS ($PERSONAL_MEDIA_IDS_SQL)
+        SELECT EXISTS (
+            SELECT 1
+            FROM personal_media
+            INNER JOIN media_entries USING(local_media_id)
+            LEFT JOIN media_details USING(local_media_id)
+            LEFT JOIN background_refresh_attempts USING(local_media_id)
+            WHERE EXISTS (
+                SELECT 1
+                FROM external_refs
+                WHERE external_refs.local_media_id = media_entries.local_media_id
+                  AND external_refs.source = 'TMDB'
+            )
+              AND (
+                  background_refresh_attempts.next_retry_at IS NULL
+                  OR rtrim(background_refresh_attempts.next_retry_at, 'Z') <= rtrim(:now, 'Z')
+              )
+              AND $MISSING_METADATA_PREDICATE_SQL
+        )
+        """
+    )
+    abstract suspend fun hasPendingMetadataBackfill(now: Instant): Boolean
+
+    @Query(
+        """
+        WITH personal_media AS ($PERSONAL_MEDIA_IDS_SQL)
+        SELECT background_refresh_attempts.next_retry_at
+        FROM personal_media
+        INNER JOIN media_entries USING(local_media_id)
+        LEFT JOIN media_details USING(local_media_id)
+        INNER JOIN background_refresh_attempts USING(local_media_id)
+        WHERE EXISTS (
+            SELECT 1
+            FROM external_refs
+            WHERE external_refs.local_media_id = media_entries.local_media_id
+              AND external_refs.source = 'TMDB'
+        )
+          AND background_refresh_attempts.next_retry_at IS NOT NULL
+          AND rtrim(background_refresh_attempts.next_retry_at, 'Z') > rtrim(:now, 'Z')
+          AND $MISSING_METADATA_PREDICATE_SQL
+        ORDER BY rtrim(background_refresh_attempts.next_retry_at, 'Z') ASC
+        LIMIT 1
+        """
+    )
+    abstract suspend fun nextMetadataBackfillRetryAt(now: Instant): Instant?
+
+    @Query(
+        """
+        WITH personal_media AS ($PERSONAL_MEDIA_IDS_SQL)
+        SELECT media_entries.local_media_id,
+               selected_ref.source,
+               selected_ref.external_id,
+               media_entries.media_type,
+               CASE WHEN library_entries.local_media_id IS NOT NULL THEN 1 ELSE 0 END AS in_library,
+               background_refresh_attempts.attempted_at
+        FROM personal_media
+        INNER JOIN media_entries USING(local_media_id)
+        INNER JOIN external_refs AS selected_ref
+          ON selected_ref.local_media_id = media_entries.local_media_id AND selected_ref.is_alias = 0
+         AND selected_ref.source = 'TMDB'
+         AND NOT EXISTS (
+             SELECT 1
+             FROM external_refs AS earlier_ref
+             WHERE earlier_ref.local_media_id = selected_ref.local_media_id AND earlier_ref.is_alias = 0
+               AND earlier_ref.source = 'TMDB'
+               AND (
+                   LENGTH(earlier_ref.external_id) < LENGTH(selected_ref.external_id)
+                   OR (
+                       LENGTH(earlier_ref.external_id) = LENGTH(selected_ref.external_id)
+                       AND earlier_ref.external_id < selected_ref.external_id
+                   )
+               )
+         )
+        LEFT JOIN library_entries USING(local_media_id)
+        LEFT JOIN media_details USING(local_media_id)
+        LEFT JOIN background_refresh_attempts USING(local_media_id)
+        WHERE (CASE WHEN library_entries.local_media_id IS NOT NULL THEN 1 ELSE 0 END) = :inLibrary
+          AND (
+              background_refresh_attempts.next_retry_at IS NULL
+              OR rtrim(background_refresh_attempts.next_retry_at, 'Z') <= rtrim(:attemptedAt, 'Z')
+          )
+          AND $MISSING_METADATA_PREDICATE_SQL
+        ORDER BY CASE WHEN background_refresh_attempts.attempted_at IS NULL THEN 0 ELSE 1 END ASC,
+                 background_refresh_attempts.attempted_at ASC,
+                 CASE WHEN media_details.details_fetched_at IS NULL THEN 0 ELSE 1 END ASC,
+                 media_entries.metadata_updated_at ASC,
+                 selected_ref.external_id ASC,
+                 media_entries.media_type ASC
+        LIMIT :limit
+        """
+    )
+    protected abstract suspend fun getMetadataBackfillCandidatesByMembership(
+        inLibrary: Boolean,
+        limit: Int,
+        attemptedAt: Instant
+    ): List<MetadataBackfillCandidateRow>
+
+    @Transaction
+    open suspend fun claimMetadataBackfillCandidates(
+        limit: Int,
+        attemptedAt: Instant
+    ): List<MetadataBackfillCandidateRow> {
+        if (limit <= 0) return emptyList()
+        val inLibrary = getMetadataBackfillCandidatesByMembership(true, limit, attemptedAt)
+        val outOfLibrary = getMetadataBackfillCandidatesByMembership(false, limit, attemptedAt)
+        val selected = selectFairMetadataBackfillBatch(inLibrary, outOfLibrary, limit)
+        if (selected.isNotEmpty()) {
+            upsertBackgroundRefreshAttempts(
+                selected.map { BackgroundRefreshAttemptEntity(it.localMediaId, attemptedAt) }
+            )
+        }
+        return selected
+    }
+
+    @Query(
+        """
+        WITH personal_media AS ($PERSONAL_MEDIA_IDS_SQL)
+        SELECT COALESCE(SUM(CASE
+                   WHEN COALESCE(background_refresh_attempts.last_error, '') NOT IN ('NOT_FOUND', 'IDENTITY_CONFLICT')
+                   THEN 1 ELSE 0 END), 0) AS pending_count,
+               COALESCE(SUM(CASE
+                   WHEN background_refresh_attempts.last_error = 'NOT_FOUND'
+                   THEN 1 ELSE 0 END), 0) AS unavailable_count,
+               COALESCE(SUM(CASE
+                   WHEN background_refresh_attempts.last_error = 'UNAUTHORIZED'
+                   THEN 1 ELSE 0 END), 0) AS unauthorized_count,
+               COALESCE(SUM(CASE
+                   WHEN background_refresh_attempts.last_error = 'NETWORK_UNAVAILABLE'
+                   THEN 1 ELSE 0 END), 0) AS network_error_count,
+               COALESCE(SUM(CASE
+                   WHEN background_refresh_attempts.last_error = 'RATE_LIMITED'
+                   THEN 1 ELSE 0 END), 0) AS rate_limited_count
+        FROM personal_media
+        INNER JOIN media_entries USING(local_media_id)
+        LEFT JOIN media_details USING(local_media_id)
+        LEFT JOIN background_refresh_attempts USING(local_media_id)
+        WHERE EXISTS (
+            SELECT 1
+            FROM external_refs
+            WHERE external_refs.local_media_id = media_entries.local_media_id
+              AND external_refs.source = 'TMDB'
+        )
+          AND $MISSING_METADATA_PREDICATE_SQL
+        """
+    )
+    abstract fun observeMetadataBackfillStatus(): Flow<MetadataBackfillStatusRow>
+
+    @Query(
+        """
+        SELECT EXISTS(
+            SELECT 1
+            FROM media_details
+            WHERE local_media_id = :localMediaId
+              AND details_fetched_at IS NOT NULL
+        )
+        """
+    )
+    abstract suspend fun hasFetchedDetails(localMediaId: Long): Boolean
 
     @Query(
         """
@@ -495,6 +744,7 @@ internal abstract class LibraryDao {
         season_progress AS (
             SELECT seasons.local_media_id,
                    seasons.local_season_id,
+                   seasons.external_id,
                    seasons.episode_count,
                    (
                        SELECT COUNT(*)
@@ -519,7 +769,8 @@ internal abstract class LibraryDao {
                    SUM(season_progress.watched_episodes) AS watched_episodes,
                    SUM(season_progress.trackable_episodes) AS trackable_episodes,
                    SUM(
-                       CASE WHEN season_progress.watched_episodes = season_progress.trackable_episodes
+                       CASE WHEN season_progress.external_id IS NOT NULL
+                                     AND season_progress.watched_episodes = season_progress.trackable_episodes
                                      AND season_progress.episode_count = season_progress.cached_episode_count
                             THEN 1 ELSE 0 END
                    ) AS completed_seasons,
@@ -537,6 +788,7 @@ internal abstract class LibraryDao {
                COALESCE(series_progress.trackable_episodes, 0) AS trackable_episodes,
                COALESCE(series_progress.completed_seasons, 0) AS completed_seasons,
                COALESCE(series_progress.trackable_seasons, 0) AS trackable_seasons,
+               $HAS_PROVIDER_METADATA_SQL AS has_provider_metadata,
                $HAS_SUFFICIENT_REGULAR_SEASON_COVERAGE_SQL AS has_sufficient_coverage,
                CASE WHEN series_state_overrides.is_abandoned = 1 THEN 1 ELSE 0 END AS is_abandoned,
                (
@@ -733,6 +985,7 @@ internal abstract class LibraryDao {
                 updateMedia(
                     candidate.copy(
                         localMediaId = existing.localMediaId,
+                        releaseYear = candidate.releaseDate?.year ?: candidate.releaseYear ?: existing.releaseYear,
                         createdAt = existing.createdAt,
                         isFavorite = existing.isFavorite,
                         favoriteAddedAt = existing.favoriteAddedAt,

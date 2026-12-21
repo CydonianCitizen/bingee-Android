@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!-- TMDB credentials live in noBackupFilesDir, which Android always excludes. -->
+    <!-- TMDB credentials and private backup staging files live in noBackupFilesDir, which Android always excludes. -->
+    <!-- Exclude Room database so Android Auto Backup cannot restore an incompatible schema version. -->
+    <exclude domain="database" path="." />
+    <exclude domain="file" path="datastore/bingee_preferences.preferences_pb" />
 </full-backup-content>

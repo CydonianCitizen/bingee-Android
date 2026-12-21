@@ -1090,6 +1090,19 @@ class DefaultLibraryRepositoryTest {
         }
     }
 
+    @Test
+    fun setWatchedDateRejectsFutureDateAgainstDateSource() = runBlocking {
+        val movie = mediaResult()
+        assertTrue(repository.add(movie) is AppResult.Success)
+        database.watchProgressDao().markMovieWatched(MediaSource.TMDB, "42", now, today())
+
+        val rejected = repository.setWatchedDate(movie.externalRef, MediaType.MOVIE, today().plusDays(1))
+        assertEquals(AppResult.Failure(AppError.InvalidInput), rejected)
+
+        val accepted = repository.setWatchedDate(movie.externalRef, MediaType.MOVIE, today())
+        assertEquals(AppResult.Success(Unit), accepted)
+    }
+
     private fun mediaResult() = MediaSearchResult(
         externalRef = ExternalMediaRef(MediaSource.TMDB, "42"),
         mediaType = MediaType.MOVIE,

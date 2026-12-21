@@ -63,7 +63,7 @@ class HistoryDaoTest {
     @Test fun groupsIncludeSpecialsAndOutsideCollectionWithoutDuplicateRefsOrCompletion() = runBlocking {
         media(1, "MOVIE")
         media(2, "SERIES")
-        sql("INSERT INTO external_refs VALUES (1,'IMDB','MOVIE','tt1')")
+        sql("INSERT INTO external_refs(local_media_id,source,media_type,external_id) VALUES (1,'IMDB','MOVIE','tt1')")
         sql("INSERT INTO movie_watch_progress VALUES (1,'2026-11-01T00:00:00Z','2026-10-02')")
         season(1, 2, 0)
         season(2, 2, 1)
@@ -395,7 +395,9 @@ class HistoryDaoTest {
                     if (expected == 1) {
                         sql("DELETE FROM episode_watch_progress WHERE local_episode_id=2")
                     } else {
-                        sql("INSERT INTO episode_watch_progress VALUES (2,'2026-10-02T00:00:00Z')")
+                        sql(
+                            "INSERT INTO episode_watch_progress(local_episode_id, watched_at) VALUES (2,'2026-10-02T00:00:00Z')"
+                        )
                     }
                 }
                 withTimeout(5000) { count.first { it == expected } }
@@ -403,6 +405,36 @@ class HistoryDaoTest {
         } finally {
             collector.cancelAndJoin()
         }
+    }
+
+    @Test fun historyReadsStubEpisodesWithoutTitleAndSpecialsOffline() = runBlocking {
+        media(2, "SERIES")
+        sql(
+            "INSERT INTO seasons(local_season_id,local_media_id,source,external_id,season_number,episode_count," +
+                "metadata_updated_at,is_known_empty) VALUES " +
+                "(10,2,'TMDB',NULL,0,0,'1970-01-01T00:00:00Z',0)," +
+                "(11,2,'TMDB',NULL,1,0,'1970-01-01T00:00:00Z',0)"
+        )
+        sql(
+            "INSERT INTO episodes(local_episode_id,local_season_id,source,external_id,episode_number,title," +
+                "metadata_updated_at) VALUES " +
+                "(10,10,'TMDB','9001',1,NULL,'1970-01-01T00:00:00Z')," +
+                "(11,11,'TMDB','9002',2,NULL,'1970-01-01T00:00:00Z')"
+        )
+        sql(
+            "INSERT INTO episode_watch_progress(local_episode_id, watched_at) VALUES " +
+                "(10,'2026-10-02T12:00:00Z'),(11,'2026-10-02T13:00:00Z')"
+        )
+        val rows = db.historyDao().readEpisodes(
+            HistoryQueries.episodes(HistoryEpisodeQuery(context, LocalDate.of(2026, 10, 2), 2L))
+        )
+        assertEquals(2, rows.size)
+        assertEquals(0, rows[0].seasonNumber)
+        assertEquals(1, rows[0].episodeNumber)
+        assertEquals(null, rows[0].title)
+        assertEquals(1, rows[1].seasonNumber)
+        assertEquals(2, rows[1].episodeNumber)
+        assertEquals(null, rows[1].title)
     }
 
     private suspend fun timeline(dateContext: HistoryContext): HistoryPage = (
@@ -425,7 +457,7 @@ class HistoryDaoTest {
         sql(
             "INSERT INTO media_entries(local_media_id,media_type,title,created_at,metadata_updated_at,is_favorite) VALUES ($id,'$type','Title $id','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',0)"
         )
-        sql("INSERT INTO external_refs VALUES ($id,'TMDB','$type','$id')")
+        sql("INSERT INTO external_refs(local_media_id,source,media_type,external_id) VALUES ($id,'TMDB','$type','$id')")
     }
     private fun season(id: Int, media: Int, number: Int) = sql(
         "INSERT INTO seasons(local_season_id,local_media_id,source,external_id,season_number,name,episode_count,metadata_updated_at,is_known_empty) VALUES ($id,$media,'TMDB','$id',$number,'Season',1,'2026-01-01T00:00:00Z',0)"
@@ -434,7 +466,7 @@ class HistoryDaoTest {
         sql(
             "INSERT INTO episodes(local_episode_id,local_season_id,source,external_id,episode_number,title,metadata_updated_at) VALUES ($id,$season,'TMDB','$id',$number,'Episode $number','2026-01-01T00:00:00Z')"
         )
-        sql("INSERT INTO episode_watch_progress VALUES ($id,'$time')")
+        sql("INSERT INTO episode_watch_progress(local_episode_id, watched_at) VALUES ($id,'$time')")
     }
     private fun sql(statement: String) = db.openHelper.writableDatabase.execSQL(statement)
 }

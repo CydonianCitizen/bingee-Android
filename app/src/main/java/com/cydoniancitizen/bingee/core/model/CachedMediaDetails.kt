@@ -7,4 +7,4 @@ enum class CacheFreshness {
     STALE
 }
 
-data class CachedMediaDetails(val details: MediaDetails, val fetchedAt: Instant, val freshness: CacheFreshness)
+data class CachedMediaDetails(val details: MediaDetails, val fetchedAt: Instant?, val freshness: CacheFreshness)

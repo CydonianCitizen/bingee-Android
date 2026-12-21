@@ -23,6 +23,7 @@ import com.cydoniancitizen.bingee.domain.repository.WatchProgressRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.Instant
 import java.time.LocalDate
+import java.util.UUID
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -56,8 +57,12 @@ internal sealed interface HomeRefreshState {
 
 /** One-shot Home message: an episode marked from Continue Watching, or a Home action that failed. */
 internal sealed interface HomeSnackbar {
-    data class EpisodeMarked(val title: String, val episode: EpisodePosition, val episodeRef: ExternalMediaRef) :
-        HomeSnackbar
+    data class EpisodeMarked(
+        val title: String,
+        val episode: EpisodePosition,
+        val episodeRef: ExternalMediaRef,
+        val undoToken: String
+    ) : HomeSnackbar
 
     data class Failed(val error: AppError) : HomeSnackbar
 }
@@ -182,29 +187,34 @@ internal class HomeViewModel @Inject constructor(
         if (item.mediaRef in mutableUiState.value.markingEpisodes) return
         mutableUiState.update { it.copy(markingEpisodes = it.markingEpisodes + item.mediaRef) }
         viewModelScope.launch {
-            val feedback = when (val result = watchProgressRepository.markEpisodeWatched(episodeRef)) {
-                is AppResult.Success -> HomeSnackbar.EpisodeMarked(item.title, episode, episodeRef)
+            val token = UUID.randomUUID().toString()
+            val feedback = when (val result = watchProgressRepository.markEpisodeWatched(episodeRef, token)) {
+                is AppResult.Success -> if (result.value) {
+                    HomeSnackbar.EpisodeMarked(item.title, episode, episodeRef, token)
+                } else {
+                    null
+                }
                 is AppResult.Failure -> HomeSnackbar.Failed(result.error)
             }
             mutableUiState.update {
-                it.copy(markingEpisodes = it.markingEpisodes - item.mediaRef, snackbar = feedback)
+                it.copy(markingEpisodes = it.markingEpisodes - item.mediaRef, snackbar = feedback ?: it.snackbar)
             }
         }
     }
 
-    fun undoMarkedEpisode() {
-        val marked = mutableUiState.value.snackbar as? HomeSnackbar.EpisodeMarked ?: return
+    fun undoMarkedEpisode(marked: HomeSnackbar.EpisodeMarked) {
+        if (mutableUiState.value.snackbar != marked) return
         mutableUiState.update { it.copy(snackbar = null) }
         viewModelScope.launch {
-            val result = watchProgressRepository.markEpisodeUnwatched(marked.episodeRef)
+            val result = watchProgressRepository.undoEpisodeWatch(marked.episodeRef, marked.undoToken)
             if (result is AppResult.Failure) {
                 mutableUiState.update { it.copy(snackbar = HomeSnackbar.Failed(result.error)) }
             }
         }
     }
 
-    fun dismissSnackbar() {
-        mutableUiState.update { it.copy(snackbar = null) }
+    fun dismissSnackbar(feedback: HomeSnackbar) {
+        mutableUiState.update { if (it.snackbar == feedback) it.copy(snackbar = null) else it }
     }
 
     fun retryLocal() {

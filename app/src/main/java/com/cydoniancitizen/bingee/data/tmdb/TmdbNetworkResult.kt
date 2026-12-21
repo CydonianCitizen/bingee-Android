@@ -10,9 +10,14 @@ import retrofit2.Response
 
 internal suspend inline fun <T, R> executeTmdbRequest(
     crossinline request: suspend () -> Response<T>,
+    rateLimitTracker: TmdbRateLimitTracker? = null,
     transform: (T) -> R
 ): AppResult<R> = try {
-    request().toAppResult(transform)
+    if (rateLimitTracker?.currentDeadline() != null) {
+        AppResult.Failure(AppError.RateLimited)
+    } else {
+        request().toAppResult(rateLimitTracker, transform)
+    }
 } catch (cancelled: CancellationException) {
     throw cancelled
 } catch (_: JsonParseException) {
@@ -27,12 +32,18 @@ internal suspend inline fun <T, R> executeTmdbRequest(
     AppResult.Failure(AppError.Unknown)
 }
 
-private inline fun <T, R> Response<T>.toAppResult(transform: (T) -> R): AppResult<R> = when {
+private inline fun <T, R> Response<T>.toAppResult(
+    rateLimitTracker: TmdbRateLimitTracker?,
+    transform: (T) -> R
+): AppResult<R> = when {
     isSuccessful -> body()?.let { AppResult.Success(transform(it)) }
         ?: AppResult.Failure(AppError.InvalidRemoteResponse)
     code() == 401 || code() == 403 -> AppResult.Failure(AppError.Unauthorized)
     code() == 404 -> AppResult.Failure(AppError.MissingData)
-    code() == 429 -> AppResult.Failure(AppError.RateLimited)
+    code() == 429 -> {
+        rateLimitTracker?.recordRateLimited(headers()["Retry-After"])
+        AppResult.Failure(AppError.RateLimited)
+    }
     code() in 500..599 -> AppResult.Failure(AppError.RemoteServiceFailure)
     code() == 400 || code() == 422 -> AppResult.Failure(AppError.InvalidRemoteResponse)
     else -> AppResult.Failure(AppError.Unknown)

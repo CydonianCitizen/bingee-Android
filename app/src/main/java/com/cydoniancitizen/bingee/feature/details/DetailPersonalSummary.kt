@@ -117,7 +117,8 @@ internal fun DetailPersonalSummary(
                 }
                 summary.nextEpisode?.let { next ->
                     val episode = next.episode
-                    val nextLabel = if (state.series.hideSpoilers) {
+                    val title = episode.title
+                    val nextLabel = if (state.series.hideSpoilers || title == null) {
                         stringResource(
                             R.string.detail_next_episode_position,
                             episode.seasonNumber,
@@ -128,7 +129,7 @@ internal fun DetailPersonalSummary(
                             R.string.detail_next_episode_title,
                             episode.seasonNumber,
                             episode.episodeNumber,
-                            episode.title
+                            title
                         )
                     }
                     Text(nextLabel, maxLines = 2, overflow = TextOverflow.Ellipsis)

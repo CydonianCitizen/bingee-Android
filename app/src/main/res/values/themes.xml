@@ -11,5 +11,5 @@
     </style>
 
     <!-- Tint of poster_placeholder: the Material 3 onSurfaceVariant it used to read from the theme. -->
-    <color name="poster_placeholder_tint">#49454F</color>
+    <color name="poster_placeholder_tint">#414754</color>
 </resources>

@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -53,6 +54,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -103,7 +105,6 @@ internal fun HistoryContent(
 ) {
     val configuration = LocalConfiguration.current
     val locale = configuration.locales[0]
-    val pointWidth = (configuration.screenWidthDp * 0.65f).coerceIn(216f, 280f).dp
     var information by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val currentState by rememberUpdatedState(state)
@@ -111,7 +112,9 @@ internal fun HistoryContent(
     val currentLoadCallback by rememberUpdatedState(onLoadWindow)
     var positioned by rememberSaveable(state.resetToken) { mutableStateOf(false) }
     LaunchedEffect(state.loading, state.resetToken) {
-        if (!state.loading && !positioned && state.page.items.isNotEmpty()) {
+        if (state.loading) {
+            positioned = false
+        } else if (!positioned && state.page.items.isNotEmpty()) {
             val index = state.page.items.indexOfFirst { it.key == state.anchorKey }.coerceAtLeast(0)
             listState.scrollToItem(index, state.anchorOffset)
             positioned = true
@@ -210,45 +213,68 @@ internal fun HistoryContent(
                         style = MaterialTheme.typography.bodyLarge
                     )
                 }
-                else -> LazyRow(
-                    Modifier.weight(1f).testTag("history-list"),
-                    state = listState,
-                    contentPadding = PaddingValues(horizontal = BingeeDimensions.screenPadding, vertical = 16.dp)
-                ) {
-                    itemsIndexed(state.page.items, key = { _, row -> row.key }) { index, row ->
-                        val above = index % 2 == 0
-                        Box(Modifier.width(pointWidth).fillMaxHeight()) {
-                            HistoryRail(
-                                start = state.page.hasPrevious || row.key != state.page.items.first().key,
-                                end = state.page.hasNext || row.key != state.page.items.last().key,
-                                above = above,
-                                modifier = Modifier.align(Alignment.Center).testTag("history-rail-${row.key}")
-                            )
-                            Column(
-                                Modifier.fillMaxWidth().fillMaxHeight(0.5f)
-                                    .align(if (above) Alignment.TopCenter else Alignment.BottomCenter)
-                                    .padding(top = if (above) 0.dp else 16.dp, bottom = if (above) 16.dp else 0.dp),
-                                verticalArrangement = if (above) Arrangement.Bottom else Arrangement.Top
-                            ) {
-                                if (!above) HistoryDate(row.day.formatLocalized(locale))
-                                Surface(
-                                    Modifier.weight(1f, fill = false).padding(horizontal = 8.dp).fillMaxWidth()
-                                        .testTag("history-card-${row.key}"),
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.surfaceContainer
-                                ) {
-                                    Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp)) {
-                                        HistoryRowContent(
-                                            row,
-                                            state.groups[row.key],
-                                            onOpenDetails,
-                                            onToggleGroup,
-                                            onGroupPage,
-                                            onGroupRetry
+                else -> BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                    val pointWidth = (maxWidth * 0.65f).coerceIn(216.dp, 280.dp)
+                    val compactHeight = maxHeight < 420.dp
+                    LazyRow(
+                        Modifier.fillMaxSize().testTag("history-list"),
+                        state = listState,
+                        contentPadding = PaddingValues(horizontal = BingeeDimensions.screenPadding, vertical = 16.dp)
+                    ) {
+                        itemsIndexed(
+                            state.page.items,
+                            key = { _, row -> row.key },
+                            contentType = { _, row -> row.mediaType }
+                        ) { index, row ->
+                            val above = !compactHeight && index % 2 == 0
+                            Box(Modifier.width(pointWidth).fillMaxHeight()) {
+                                HistoryRail(
+                                    start = state.page.hasPrevious || row.key != state.page.items.first().key,
+                                    end = state.page.hasNext || row.key != state.page.items.last().key,
+                                    above = above,
+                                    modifier = Modifier
+                                        .align(if (compactHeight) Alignment.TopCenter else Alignment.Center)
+                                        .testTag("history-rail-${row.key}")
+                                )
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .then(
+                                            if (compactHeight) {
+                                                Modifier.fillMaxHeight().padding(top = 24.dp)
+                                            } else {
+                                                Modifier.fillMaxHeight(0.5f)
+                                                    .padding(
+                                                        top = if (above) 0.dp else 16.dp,
+                                                        bottom = if (above) 16.dp else 0.dp
+                                                    )
+                                            }
                                         )
+                                        .align(
+                                            if (compactHeight || !above) Alignment.BottomCenter else Alignment.TopCenter
+                                        ),
+                                    verticalArrangement = if (above) Arrangement.Bottom else Arrangement.Top
+                                ) {
+                                    if (!above) HistoryDate(row.day.formatLocalized(locale))
+                                    Surface(
+                                        Modifier.weight(1f, fill = false).padding(horizontal = 8.dp).fillMaxWidth()
+                                            .testTag("history-card-${row.key}"),
+                                        shape = MaterialTheme.shapes.medium,
+                                        color = MaterialTheme.colorScheme.surfaceContainer
+                                    ) {
+                                        Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp)) {
+                                            HistoryRowContent(
+                                                row,
+                                                state.groups[row.key],
+                                                onOpenDetails,
+                                                onToggleGroup,
+                                                onGroupPage,
+                                                onGroupRetry
+                                            )
+                                        }
                                     }
+                                    if (above) HistoryDate(row.day.formatLocalized(locale))
                                 }
-                                if (above) HistoryDate(row.day.formatLocalized(locale))
                             }
                         }
                     }
@@ -311,8 +337,13 @@ private fun HistoryRowContent(
     onGroupRetry: (HistoryItem) -> Unit
 ) {
     Column(Modifier.fillMaxWidth()) {
+        val openLabel = stringResource(R.string.open_details, row.title)
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = row.detailsRef != null) {
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(
+                enabled = row.detailsRef != null,
+                role = Role.Button,
+                onClickLabel = openLabel
+            ) {
                 row.detailsRef?.let { onOpenDetails(it, row.mediaType) }
             },
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -375,7 +406,14 @@ private fun HistoryRowContent(
                                 shape = MaterialTheme.shapes.small,
                                 enabled = row.detailsRef != null,
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("$number \u00b7 ${episode.title}", modifier = Modifier.fillMaxWidth()) }
+                            ) {
+                                Text(
+                                    episode.title?.let { title ->
+                                        stringResource(R.string.history_episode_row, number, title)
+                                    } ?: number,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
                         HistoryEpisodePagination(group.page.hasPrevious, group.page.hasNext) { onGroupPage(row, it) }
                     }

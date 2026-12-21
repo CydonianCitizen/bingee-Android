@@ -245,7 +245,7 @@ class MediaDetailsViewModelTest {
         viewModel.toggleSeasonExpanded(season)
         runCurrent()
         assertEquals(listOf(Triple(550L, 1, false)), series.refreshes)
-        assertTrue(season.season.externalRef in viewModel.uiState.value.series.expandedSeasons)
+        assertTrue(season.season.seasonNumber in viewModel.uiState.value.series.expandedSeasons)
         viewModel.retrySeason(season)
         runCurrent()
         assertEquals(
@@ -391,13 +391,13 @@ class MediaDetailsViewModelTest {
             runCurrent()
             vm.toggleSeasonExpanded(cached)
             val expectedLoad = if (hasRows) SeasonLoadState.Refreshing else SeasonLoadState.Loading
-            assertEquals(expectedLoad, vm.uiState.value.series.seasonLoads[cached.season.externalRef])
+            assertEquals(expectedLoad, vm.uiState.value.series.seasonLoads[cached.season.seasonNumber])
             vm.retrySeason(cached)
             runCurrent()
             assertEquals(listOf(Triple(550L, 1, false)), repository.refreshes)
             assertEquals(
                 SeasonLoadState.Error(AppError.NetworkUnavailable),
-                vm.uiState.value.series.seasonLoads[cached.season.externalRef]
+                vm.uiState.value.series.seasonLoads[cached.season.seasonNumber]
             )
             assertEquals(listOf(cached), (vm.uiState.value.series.content as SeriesContentState.Ready).seasons)
             runCurrent()
@@ -407,8 +407,8 @@ class MediaDetailsViewModelTest {
             vm.retrySeason(cached)
             runCurrent()
             assertEquals(listOf(Triple(550L, 1, false), Triple(550L, 1, true)), repository.refreshes)
-            assertEquals(SeasonLoadState.Idle, vm.uiState.value.series.seasonLoads[cached.season.externalRef])
-            assertEquals(setOf(cached.season.externalRef), vm.uiState.value.series.expandedSeasons)
+            assertEquals(SeasonLoadState.Idle, vm.uiState.value.series.seasonLoads[cached.season.seasonNumber])
+            assertEquals(setOf(cached.season.seasonNumber), vm.uiState.value.series.expandedSeasons)
         }
     }
 
@@ -569,6 +569,54 @@ class MediaDetailsViewModelTest {
         runCurrent()
         assertEquals(progress, vm.uiState.value.libraryProgress)
         assertEquals(now, vm.uiState.value.seriesCompletedAt)
+    }
+
+    @Test
+    fun concurrentEpisodeSuccessPreservesSiblingProgressError() = runTest(mainDispatcherRule.dispatcher) {
+        val seasonRef = ExternalMediaRef(MediaSource.TMDB, "11")
+        val ep1 = TrackedEpisode(
+            Episode(ref, seasonRef, ExternalMediaRef(MediaSource.TMDB, "101"), 1, 1, "First"),
+            EpisodeWatchState.Unwatched
+        )
+        val ep2 = TrackedEpisode(
+            Episode(ref, seasonRef, ExternalMediaRef(MediaSource.TMDB, "102"), 1, 2, "Second"),
+            EpisodeWatchState.Unwatched
+        )
+        val season = CachedSeason(
+            season = Season(ref, seasonRef, 1, name = "Season 1", episodeCount = 2),
+            metadataUpdatedAt = Instant.parse("2026-08-03T10:00:00Z"),
+            episodesFetchedAt = null,
+            episodes = listOf(ep1, ep2),
+            progress = SeasonProgress(0, 2, false),
+            episodeCacheFreshness = null
+        )
+        val secondDone = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val progress = FakeWatchProgressRepository().apply {
+            episodeHandler = { episodeRef ->
+                if (episodeRef == ep1.episode.externalRef) {
+                    AppResult.Failure(AppError.LocalStorageFailure)
+                } else {
+                    secondDone.await()
+                    AppResult.Success(true)
+                }
+            }
+        }
+        val vm = viewModel(
+            args(MediaType.SERIES),
+            FakeDetailsRepository(cachedSeries()),
+            series = FakeSeriesRepository(listOf(season)),
+            progress = progress
+        )
+        runCurrent()
+
+        vm.toggleEpisode(ep1)
+        vm.toggleEpisode(ep2)
+        runCurrent()
+        assertEquals(AppError.LocalStorageFailure, vm.uiState.value.progressError)
+
+        secondDone.complete(Unit)
+        runCurrent()
+        assertEquals(AppError.LocalStorageFailure, vm.uiState.value.progressError)
     }
 
     private fun viewModel(
@@ -768,9 +816,16 @@ class MediaDetailsViewModelTest {
             AppResult.Success(MovieWatchState.Unwatched)
         )
         val actions = mutableListOf<String>()
+        var episodeHandler: (suspend (ExternalMediaRef) -> AppResult<Boolean>)? = null
         override fun observeMovie(reference: ExternalMediaRef): Flow<AppResult<MovieWatchState>> = movie
 
-        override suspend fun markEpisodeWatched(episodeRef: ExternalMediaRef) = success("episode-watched")
+        override suspend fun undoEpisodeWatch(episodeRef: ExternalMediaRef, token: String): AppResult<Boolean> =
+            error("Details does not undo Home actions")
+
+        override suspend fun markEpisodeWatched(episodeRef: ExternalMediaRef, undoToken: String?): AppResult<Boolean> {
+            actions += "episode-watched"
+            return episodeHandler?.invoke(episodeRef) ?: AppResult.Success(true)
+        }
         override suspend fun markEpisodeUnwatched(episodeRef: ExternalMediaRef) = success("episode-unwatched")
         override suspend fun markPreviousEpisodesWatched(episodeRef: ExternalMediaRef) = success("previous-watched")
         override suspend fun markSeasonWatched(seasonRef: ExternalMediaRef) = success("season-watched")

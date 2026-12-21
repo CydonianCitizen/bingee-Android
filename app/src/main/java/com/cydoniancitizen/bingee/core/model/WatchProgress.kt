@@ -30,6 +30,17 @@ data class SeasonProgress(val watchedEpisodes: Int, val trackableEpisodes: Int, 
     }
 }
 
+enum class SeriesMetadataState {
+    /** No provider regular-season metadata is stored yet (e.g. personal-only restore before sync). */
+    MISSING,
+
+    /** Provider regular-season metadata exists, but episode coverage is incomplete. */
+    INCOMPLETE,
+
+    /** Provider regular-season metadata and episode coverage are complete. */
+    COMPLETE
+}
+
 data class SeriesProgress(
     val watchedEpisodes: Int,
     val trackableEpisodes: Int,
@@ -38,20 +49,26 @@ data class SeriesProgress(
     val isComplete: Boolean,
     val watchedDate: LocalDate? = null,
     val lastWatchedAt: Instant? = null,
-    val nextEpisode: EpisodePosition? = null
+    val nextEpisode: EpisodePosition? = null,
+    val metadataState: SeriesMetadataState = SeriesMetadataState.COMPLETE,
+    val hasExplicitCompletion: Boolean = false
 ) {
     init {
         require(watchedEpisodes in 0..trackableEpisodes) { "Invalid series episode counts" }
         require(completedSeasons in 0..trackableSeasons) { "Invalid series season counts" }
-        require(!isComplete || (trackableEpisodes > 0 && watchedEpisodes == trackableEpisodes)) {
-            "Completed series must have all trackable regular episodes watched"
+        require(
+            !isComplete || (
+                watchedEpisodes == trackableEpisodes && (trackableEpisodes > 0 || hasExplicitCompletion)
+                )
+        ) {
+            "Completed series must have all trackable regular episodes watched or explicit completion"
         }
     }
 
     val fraction: Float get() = if (trackableEpisodes == 0) 0f else watchedEpisodes.toFloat() / trackableEpisodes
 
     companion object {
-        val EMPTY = SeriesProgress(0, 0, 0, 0, false, null)
+        val EMPTY = SeriesProgress(0, 0, 0, 0, false, null, metadataState = SeriesMetadataState.MISSING)
     }
 }
 
@@ -81,8 +98,23 @@ fun deriveSeasonProgress(episodes: List<TrackedEpisode>): SeasonProgress {
     return SeasonProgress(watched, trackable.size, trackable.isNotEmpty() && watched == trackable.size)
 }
 
-fun deriveSeriesProgress(seasons: List<CachedSeason>): SeriesProgress {
+fun resolveSeriesMetadataState(hasProviderMetadata: Boolean, hasSufficientCoverage: Boolean): SeriesMetadataState =
+    when {
+        !hasProviderMetadata -> SeriesMetadataState.MISSING
+        hasSufficientCoverage -> SeriesMetadataState.COMPLETE
+        else -> SeriesMetadataState.INCOMPLETE
+    }
+
+fun deriveSeriesProgress(
+    seasons: List<CachedSeason>,
+    hasExplicitCompletion: Boolean = false,
+    hasProviderDetails: Boolean = false
+): SeriesProgress {
     val regular = seasons.filter { it.season.seasonNumber > 0 }
+    val hasProviderRegularSeasons = regular.any { it.season.externalRef != null }
+    val hasProviderMetadata = hasProviderDetails || seasons.any { it.season.externalRef != null }
+    val hasSufficientCoverage = hasProviderRegularSeasons && regular.all(CachedSeason::hasSufficientEpisodeCoverage)
+    val metadataState = resolveSeriesMetadataState(hasProviderMetadata, hasSufficientCoverage)
     val trackable = regular.filter { it.progress.trackableEpisodes > 0 }
     val watched = trackable.sumOf { it.progress.watchedEpisodes }
     val total = trackable.sumOf { it.progress.trackableEpisodes }
@@ -95,13 +127,27 @@ fun deriveSeriesProgress(seasons: List<CachedSeason>): SeriesProgress {
         isComplete = isSeriesComplete(
             watchedEpisodes = watched,
             trackableEpisodes = total,
-            hasSufficientCoverage = regular.all(CachedSeason::hasSufficientEpisodeCoverage)
-        )
+            hasSufficientCoverage = hasSufficientCoverage,
+            metadataState = metadataState,
+            hasExplicitCompletion = hasExplicitCompletion
+        ),
+        metadataState = metadataState,
+        hasExplicitCompletion = hasExplicitCompletion
     )
 }
 
-fun isSeriesComplete(watchedEpisodes: Int, trackableEpisodes: Int, hasSufficientCoverage: Boolean): Boolean =
-    trackableEpisodes > 0 && watchedEpisodes == trackableEpisodes && hasSufficientCoverage
+fun isSeriesComplete(
+    watchedEpisodes: Int,
+    trackableEpisodes: Int,
+    hasSufficientCoverage: Boolean,
+    metadataState: SeriesMetadataState = if (hasSufficientCoverage) {
+        SeriesMetadataState.COMPLETE
+    } else {
+        SeriesMetadataState.INCOMPLETE
+    },
+    hasExplicitCompletion: Boolean = false
+): Boolean = (trackableEpisodes > 0 && watchedEpisodes == trackableEpisodes && hasSufficientCoverage) ||
+    (hasExplicitCompletion && metadataState == SeriesMetadataState.MISSING && watchedEpisodes == trackableEpisodes)
 
 /**
  * Every episode the provider declares for the season is stored. Episode rows come only from provider
@@ -111,4 +157,4 @@ fun isSeriesComplete(watchedEpisodes: Int, trackableEpisodes: Int, hasSufficient
  * SQL mirrors this rule.
  */
 fun CachedSeason.hasSufficientEpisodeCoverage(): Boolean =
-    episodes.size == season.episodeCount && (season.episodeCount > 0 || isKnownEmpty)
+    season.externalRef != null && episodes.size == season.episodeCount && (season.episodeCount > 0 || isKnownEmpty)

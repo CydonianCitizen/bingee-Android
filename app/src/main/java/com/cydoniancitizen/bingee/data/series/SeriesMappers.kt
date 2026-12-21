@@ -17,8 +17,8 @@ import java.time.LocalDate
 
 internal fun Season.toEntity(updatedAt: Instant): SeasonEntity = SeasonEntity(
     localMediaId = 0,
-    source = externalRef.source,
-    externalId = externalRef.externalId,
+    source = externalRef?.source ?: seriesRef.source,
+    externalId = externalRef?.externalId,
     seasonNumber = seasonNumber,
     name = name.normalized(),
     overview = overview.normalized(),
@@ -34,7 +34,7 @@ internal fun Episode.toEntity(updatedAt: Instant): EpisodeEntity = EpisodeEntity
     source = externalRef.source,
     externalId = externalRef.externalId,
     episodeNumber = episodeNumber,
-    title = title.trim(),
+    title = title.normalized(),
     overview = overview.normalized(),
     airDate = airDate,
     runtimeMinutes = runtime?.toMinutes()?.takeIf { it > 0 && it <= Int.MAX_VALUE }?.toInt(),
@@ -49,7 +49,7 @@ internal fun SeasonWithEpisodesRelation.toDomain(
     requestedLanguage: String
 ): CachedSeason {
     require(season.source == seriesRef.source) { "Cached season provider differs from series provider" }
-    val seasonRef = ExternalMediaRef(season.source, season.externalId)
+    val seasonRef = season.externalId?.let { ExternalMediaRef(season.source, it) }
     val domainSeason = Season(
         seriesRef = seriesRef,
         externalRef = seasonRef,

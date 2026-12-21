@@ -28,11 +28,6 @@ internal class PortableUserPreferencesStore @Inject constructor(
         emitAll(portableDao.observePreferences().filterNotNull())
     }
 
-    suspend fun current(): PortablePreferencesEntity {
-        ensureLegacyBridge()
-        return checkNotNull(portableDao.getPreferences())
-    }
-
     suspend fun update(transform: (PortablePreferencesEntity) -> PortablePreferencesEntity) {
         ensureLegacyBridge()
         database.withTransaction {

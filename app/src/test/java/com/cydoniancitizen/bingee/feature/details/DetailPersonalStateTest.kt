@@ -229,7 +229,60 @@ class DetailPersonalStateTest {
         val series = original.series.copy(content = content.copy(seasons = listOf(cached)))
         val target = cached.episodes.last().episode.externalRef
         assertNull(seriesEpisodeItemOffset(series, target))
-        assertEquals(3, seriesEpisodeItemOffset(series.copy(expandedSeasons = setOf(seasonRef)), target))
+        assertEquals(3, seriesEpisodeItemOffset(series.copy(expandedSeasons = setOf(1)), target))
+    }
+
+    @Test
+    fun missingMetadataPreservesExplicitCompletionAndAllowsCompletionDateEdit() {
+        val stubEpisode = TrackedEpisode(
+            Episode(
+                seriesRef = ref,
+                seasonRef = null,
+                externalRef = ExternalMediaRef(MediaSource.TMDB, "701"),
+                seasonNumber = 1,
+                episodeNumber = 1,
+                title = null
+            ),
+            EpisodeWatchState.Watched(now)
+        )
+        val stubSeason = CachedSeason(
+            season = Season(ref, externalRef = null, seasonNumber = 1, episodeCount = 0),
+            metadataUpdatedAt = Instant.EPOCH,
+            episodesFetchedAt = null,
+            episodes = listOf(stubEpisode),
+            progress = deriveSeasonProgress(listOf(stubEpisode)),
+            episodeCacheFreshness = null
+        )
+        val completedProgress = deriveSeriesProgress(listOf(stubSeason), hasExplicitCompletion = true)
+        val completedState = MediaDetailsUiState(
+            today = LocalDate.of(2026, 10, 19),
+            content = DetailContentState.Content(
+                CachedMediaDetails(
+                    MediaDetails(ref, MediaType.SERIES, "Stub Series", releaseYear = 2021),
+                    fetchedAt = null,
+                    freshness = CacheFreshness.STALE
+                )
+            ),
+            isInLibrary = true,
+            seriesCompletedAt = now,
+            libraryProgress = LibraryProgress.Series(completedProgress),
+            series = SeriesDetailUiState(content = SeriesContentState.Ready(listOf(stubSeason), completedProgress))
+        )
+        val completedSummary = completedState.seriesPersonalSummary()
+        assertEquals(DetailSeriesLabel.AVAILABLE_WATCHED, completedSummary?.label)
+        assertEquals(true, completedSummary?.incompleteMetadata)
+        assertEquals(true, completedSummary?.canEditCompletionDate)
+
+        val watchingProgress = deriveSeriesProgress(listOf(stubSeason), hasExplicitCompletion = false)
+        val watchingState = completedState.copy(
+            seriesCompletedAt = null,
+            libraryProgress = LibraryProgress.Series(watchingProgress),
+            series = SeriesDetailUiState(content = SeriesContentState.Ready(listOf(stubSeason), watchingProgress))
+        )
+        val watchingSummary = watchingState.seriesPersonalSummary()
+        assertEquals(DetailSeriesLabel.WATCHING, watchingSummary?.label)
+        assertEquals(true, watchingSummary?.incompleteMetadata)
+        assertEquals(false, watchingSummary?.canEditCompletionDate)
     }
 
     private fun state(

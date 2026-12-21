@@ -6,6 +6,8 @@ import com.cydoniancitizen.bingee.core.result.AppError
 import com.cydoniancitizen.bingee.core.result.AppResult
 import com.cydoniancitizen.bingee.data.calendar.ReleaseEventProjector
 import com.cydoniancitizen.bingee.data.details.toCacheWrite
+import com.cydoniancitizen.bingee.data.importexport.RestoreGeneration
+import com.cydoniancitizen.bingee.data.importexport.StaleRestoreGenerationException
 import com.cydoniancitizen.bingee.data.imports.model.ImportWarning
 import com.cydoniancitizen.bingee.data.imports.model.ImportedSourceIdentity
 import com.cydoniancitizen.bingee.data.library.local.BingeeDatabase
@@ -16,10 +18,13 @@ import com.cydoniancitizen.bingee.data.library.local.ImportProvenanceRefEntity
 import com.cydoniancitizen.bingee.data.library.local.LibraryDao
 import com.cydoniancitizen.bingee.data.library.local.SeriesDao
 import com.cydoniancitizen.bingee.data.series.toEntity
-import java.time.Instant
+import com.cydoniancitizen.bingee.domain.calendar.CalendarDateSource
+import java.time.LocalDate
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 
 internal data class TvTimeTimestampConflict(val title: String, val episode: Boolean)
 
@@ -78,7 +83,9 @@ internal class TvTimeImportStore @Inject constructor(
     private val importProgressDao: ImportProgressDao,
     private val provenanceDao: ImportProvenanceDao,
     private val releaseEventDao: com.cydoniancitizen.bingee.data.library.local.ReleaseEventDao,
-    private val projector: ReleaseEventProjector
+    private val projector: ReleaseEventProjector,
+    private val dateSource: CalendarDateSource = DefaultLocalDateSource,
+    private val restoreGeneration: RestoreGeneration = RestoreGeneration()
 ) {
     suspend fun preview(plan: TvTimeImportPlan): TvTimeImportPreview =
         database.withTransaction { calculatePreview(plan) }
@@ -142,8 +149,11 @@ internal class TvTimeImportStore @Inject constructor(
         expectedPreview: TvTimeImportPreview? = null,
         failureInjector: TvTimeImportFailureInjector = TvTimeImportFailureInjector {}
     ): AppResult<TvTimeImportReport> = try {
+        val startedGeneration = restoreGeneration.currentIdentity
+        restoreGeneration.ensureSameGeneration(startedGeneration)
         check(plan.profileId == TV_TIME_PROFILE_ID) { "Unsupported TV Time import profile" }
         val report = database.withTransaction {
+            restoreGeneration.ensureSameGeneration(startedGeneration)
             check(expectedPreview == null || calculatePreview(plan) == expectedPreview) {
                 "Local data changed after TV Time import preview"
             }
@@ -216,7 +226,9 @@ internal class TvTimeImportStore @Inject constructor(
                     )
                     failureInjector.check(TvTimeImportWriteStage.SEASON_SUMMARIES)
                     change.seasons.forEach { season ->
-                        releaseEventDao.reconcileSeason(season.externalRef, projector.season(season, fetchedAt))
+                        season.externalRef?.let { seasonRef ->
+                            releaseEventDao.reconcileSeason(seasonRef, projector.season(season, fetchedAt))
+                        }
                     }
                     failureInjector.check(TvTimeImportWriteStage.SEASON_RELEASE_EVENTS)
                 }
@@ -235,8 +247,9 @@ internal class TvTimeImportStore @Inject constructor(
                         fetchedAt = plan.confirmedAt
                     )
                     failureInjector.check(TvTimeImportWriteStage.EPISODE_METADATA)
-                    checkNotNull(seriesDao.getSeason(MediaSource.TMDB, season.externalRef.externalId))
-                    releaseEventDao.reconcileSeason(season.externalRef, projector.season(season, plan.confirmedAt))
+                    val seasonRef = checkNotNull(season.externalRef) { "Imported season requires a TMDB reference" }
+                    checkNotNull(seriesDao.getSeason(MediaSource.TMDB, seasonRef.externalId))
+                    releaseEventDao.reconcileSeason(seasonRef, projector.season(season, plan.confirmedAt))
                     changes.forEach { change ->
                         val storedEpisode = checkNotNull(
                             seriesDao.getEpisodeForImport(MediaSource.TMDB, change.episode.externalRef.externalId)
@@ -268,6 +281,17 @@ internal class TvTimeImportStore @Inject constructor(
                     }
                 }
 
+            val today = dateSource.currentDate()
+            plan.episodes.map { it.episode.seriesRef.externalId }.distinct().forEach { seriesExternalId ->
+                database.watchProgressDao().reconcileSeriesCompletion(
+                    source = MediaSource.TMDB,
+                    seriesExternalId = seriesExternalId,
+                    today = today,
+                    completedAt = plan.confirmedAt
+                )
+            }
+
+            restoreGeneration.recordPersonalMutation()
             TvTimeImportReport(
                 newLibraryTitles = newLibrary,
                 alreadyPresentTitles = existingLibrary,
@@ -287,6 +311,8 @@ internal class TvTimeImportStore @Inject constructor(
         AppResult.Success(report)
     } catch (cancelled: CancellationException) {
         throw cancelled
+    } catch (_: StaleRestoreGenerationException) {
+        AppResult.Failure(AppError.LocalStorageFailure)
     } catch (failure: android.database.sqlite.SQLiteException) {
         AppResult.Failure(AppError.LocalStorageFailure)
     } catch (_: IllegalArgumentException) {
@@ -295,6 +321,11 @@ internal class TvTimeImportStore @Inject constructor(
         AppResult.Failure(AppError.CorruptedData)
     } catch (_: Exception) {
         AppResult.Failure(AppError.Unknown)
+    }
+
+    private object DefaultLocalDateSource : CalendarDateSource {
+        override fun currentDate(): LocalDate = LocalDate.now()
+        override fun observeDate(): Flow<LocalDate> = flowOf(currentDate())
     }
 }
 

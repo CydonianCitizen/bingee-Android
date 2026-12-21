@@ -39,7 +39,7 @@ internal abstract class ReleaseEventDao {
         INNER JOIN library_entries USING(local_media_id)
         INNER JOIN external_refs
             ON external_refs.local_media_id = release_events.local_media_id
-           AND external_refs.source = release_events.source
+           AND external_refs.source = release_events.source AND external_refs.is_alias = 0
         LEFT JOIN seasons ON seasons.local_season_id = release_events.local_season_id
         LEFT JOIN episodes ON episodes.local_episode_id = release_events.local_episode_id
         WHERE release_events.event_date >= :fromDate
@@ -82,7 +82,7 @@ internal abstract class ReleaseEventDao {
         INNER JOIN library_entries USING(local_media_id)
         INNER JOIN external_refs
             ON external_refs.local_media_id = release_events.local_media_id
-           AND external_refs.source = release_events.source
+           AND external_refs.source = release_events.source AND external_refs.is_alias = 0
         LEFT JOIN seasons ON seasons.local_season_id = release_events.local_season_id
         LEFT JOIN episodes ON episodes.local_episode_id = release_events.local_episode_id
         WHERE release_events.event_date BETWEEN :fromDate AND :throughDate
@@ -198,6 +198,40 @@ internal abstract class ReleaseEventDao {
         eventType: ReleaseEventType
     ): Int
 
+    @Query(
+        """
+        DELETE FROM release_events
+        WHERE source = :source
+          AND subject_type = 'SEASON'
+          AND local_season_id = :localSeasonId
+          AND subject_external_id != :subjectExternalId
+          AND event_type = :eventType
+        """
+    )
+    protected abstract suspend fun deleteStaleSeasonEvents(
+        source: MediaSource,
+        localSeasonId: Long,
+        subjectExternalId: String,
+        eventType: ReleaseEventType
+    ): Int
+
+    @Query(
+        """
+        DELETE FROM release_events
+        WHERE source = :source
+          AND subject_type = 'EPISODE'
+          AND local_episode_id = :localEpisodeId
+          AND subject_external_id != :subjectExternalId
+          AND event_type = :eventType
+        """
+    )
+    protected abstract suspend fun deleteStaleEpisodeEvents(
+        source: MediaSource,
+        localEpisodeId: Long,
+        subjectExternalId: String,
+        eventType: ReleaseEventType
+    ): Int
+
     @Transaction
     open suspend fun reconcileMovie(parentRef: ExternalMediaRef, event: ProjectedReleaseEvent?) {
         replaceProjection(
@@ -222,10 +256,11 @@ internal abstract class ReleaseEventDao {
 
     @Transaction
     open suspend fun reconcileSeason(season: SeasonEntity, event: ProjectedReleaseEvent?) {
+        val externalId = season.externalId ?: return
         replaceProjection(
             source = season.source,
             subjectType = ReleaseSubjectType.SEASON,
-            subjectExternalId = season.externalId,
+            subjectExternalId = externalId,
             eventType = ReleaseEventType.SEASON_PREMIERE,
             event = event,
             ids = ReleaseSubjectLocalIds(season.localMediaId, season.localSeasonId, null)
@@ -264,6 +299,18 @@ internal abstract class ReleaseEventDao {
         ids: ReleaseSubjectLocalIds? = null
     ) {
         require(subjectExternalId.isNotBlank())
+        val resolvedIds = ids ?: when (subjectType) {
+            ReleaseSubjectType.MEDIA -> getMediaIds(source, subjectExternalId)
+            ReleaseSubjectType.SEASON -> getSeasonIds(source, subjectExternalId)
+            ReleaseSubjectType.EPISODE -> getEpisodeIds(source, subjectExternalId)
+        }
+        // Replacing a season/episode external_id in place leaves old release_events rows orphaned because
+        // foreign-key CASCADE only fires on DELETE, not UPDATE.
+        if (subjectType == ReleaseSubjectType.SEASON && resolvedIds?.localSeasonId != null) {
+            deleteStaleSeasonEvents(source, resolvedIds.localSeasonId, subjectExternalId, eventType)
+        } else if (subjectType == ReleaseSubjectType.EPISODE && resolvedIds?.localEpisodeId != null) {
+            deleteStaleEpisodeEvents(source, resolvedIds.localEpisodeId, subjectExternalId, eventType)
+        }
         if (event == null) {
             deleteEvent(source, subjectType, subjectExternalId, eventType)
             return
@@ -272,11 +319,7 @@ internal abstract class ReleaseEventDao {
         check(event.identity.subjectType == subjectType)
         check(event.identity.externalId == subjectExternalId)
         check(event.identity.eventType == eventType)
-        val localIds = ids ?: when (subjectType) {
-            ReleaseSubjectType.MEDIA -> getMediaIds(source, subjectExternalId)
-            ReleaseSubjectType.SEASON -> getSeasonIds(source, subjectExternalId)
-            ReleaseSubjectType.EPISODE -> getEpisodeIds(source, subjectExternalId)
-        } ?: error("Release event source metadata is missing")
+        val localIds = resolvedIds ?: error("Release event source metadata is missing")
         val updated = updateEvent(
             source = source,
             subjectType = subjectType,
@@ -378,7 +421,7 @@ internal abstract class ReleaseEventDao {
                :projectedAt, media_entries.metadata_updated_at
         FROM media_entries
         INNER JOIN external_refs USING(local_media_id)
-        WHERE media_entries.media_type = 'MOVIE' AND media_entries.release_date IS NOT NULL
+        WHERE external_refs.is_alias = 0 AND media_entries.media_type = 'MOVIE' AND media_entries.release_date IS NOT NULL
         """
     )
     protected abstract suspend fun insertMovieDates(projectedAt: Instant)
@@ -432,7 +475,7 @@ internal abstract class ReleaseEventDao {
                'SEASON', seasons.external_id, 'SEASON_PREMIERE', seasons.air_date,
                :projectedAt, seasons.metadata_updated_at
         FROM seasons
-        WHERE seasons.air_date IS NOT NULL
+        WHERE seasons.air_date IS NOT NULL AND seasons.external_id IS NOT NULL
         """
     )
     protected abstract suspend fun insertSeasonDates(projectedAt: Instant)

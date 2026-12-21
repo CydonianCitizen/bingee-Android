@@ -120,6 +120,52 @@ class BackgroundRefreshPlannerTest {
         assertEquals(listOf("valid") + failing.take(19), plan(20).map { it.mediaRef.externalId })
     }
 
+    @Test
+    fun plannerIncludesPersonalTitlesOutsideLibraryRespectsCooldownAndReportsPendingBackfill() = runBlocking {
+        // 1: in-library movie missing details
+        insertMedia(1, "in-lib", MediaType.MOVIE, active = true, fetchedAt = null)
+        // 2: outside library, watched movie missing details
+        insertMedia(2, "watched-out", MediaType.MOVIE, active = false, fetchedAt = null)
+        sql("INSERT INTO movie_watch_progress(local_media_id, watched_at) VALUES(2, '2026-07-01T10:00:00Z')")
+        // 3: outside library, favorite series missing details
+        insertMedia(3, "fav-out", MediaType.SERIES, active = false, fetchedAt = null)
+        sql("UPDATE media_entries SET is_favorite = 1 WHERE local_media_id = 3")
+        // 4: outside library, rated movie missing details
+        insertMedia(4, "rated-out", MediaType.MOVIE, active = false, fetchedAt = null)
+        sql(
+            "INSERT INTO media_ratings(local_media_id, rating_value, rated_at, updated_at) " +
+                "VALUES(4, 8, '2026-07-01T10:00:00Z', '2026-07-01T10:00:00Z')"
+        )
+        // 5: pure browsing cache (outside library, zero personal state) -> must stay excluded
+        insertMedia(5, "cache-only", MediaType.MOVIE, active = false, fetchedAt = null)
+
+        assertTrue(database.libraryDao().hasPendingMetadataBackfill(now))
+
+        val planned = plan(10)
+        // In-library comes first among missing-details unattempted titles; personal out-of-library follow; cache excluded.
+        assertEquals(listOf("in-lib", "fav-out", "rated-out", "watched-out"), planned.map { it.mediaRef.externalId })
+
+        // Mark "watched-out" with a 30-day 404 cooldown -> excluded until nextRetryAt passes.
+        val retryAfter = now.plus(Duration.ofDays(30))
+        assertTrue(
+            database.libraryDao().recordBackgroundRefreshOutcome(
+                source = MediaSource.TMDB,
+                mediaType = MediaType.MOVIE,
+                externalId = "watched-out",
+                attemptedAt = now,
+                lastError = "MISSING_REMOTE",
+                nextRetryAt = retryAfter
+            )
+        )
+        val duringCooldown = plan(10)
+        assertEquals(listOf("in-lib", "fav-out", "rated-out"), duringCooldown.map { it.mediaRef.externalId })
+
+        // Advance past cooldown -> "watched-out" becomes eligible again.
+        now = retryAfter.plusSeconds(1)
+        val afterCooldown = (planner.plan(10) as AppResult.Success).value
+        assertTrue(afterCooldown.any { it.mediaRef.externalId == "watched-out" })
+    }
+
     /** One background run: a day later, the planner claims the next batch. */
     private suspend fun plan(limit: Int): List<BackgroundRefreshTarget> {
         now = now.plus(Duration.ofDays(1))

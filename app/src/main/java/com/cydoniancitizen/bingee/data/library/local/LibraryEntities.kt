@@ -28,6 +28,8 @@ internal data class MediaEntity(
     val posterUrl: String?,
     @ColumnInfo(name = "release_date")
     val releaseDate: LocalDate?,
+    @ColumnInfo(name = "release_year")
+    val releaseYear: Int? = releaseDate?.year,
     @ColumnInfo(name = "created_at")
     val createdAt: Instant,
     @ColumnInfo(name = "metadata_updated_at")
@@ -46,6 +48,7 @@ internal data class MediaEntity(
     init {
         require(localMediaId >= 0) { "Local media ID must not be negative" }
         require(title.isNotBlank()) { "Persisted media title must not be blank" }
+        require(releaseYear == null || releaseYear > 0) { "Persisted release year must be positive" }
     }
 }
 
@@ -71,7 +74,8 @@ internal data class ExternalRefEntity(
     @ColumnInfo(name = "media_type")
     val mediaType: MediaType,
     @ColumnInfo(name = "external_id")
-    val externalId: String
+    val externalId: String,
+    @ColumnInfo(name = "is_alias", defaultValue = "0") val isAlias: Boolean = false
 ) {
     init {
         require(localMediaId > 0) { "External reference requires a persisted local media ID" }

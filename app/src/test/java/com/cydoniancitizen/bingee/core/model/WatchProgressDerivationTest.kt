@@ -106,6 +106,63 @@ class WatchProgressDerivationTest {
         assertEquals(0f, deriveSeriesProgress(listOf(specials)).fraction)
     }
 
+    @Test
+    fun missingMetadataDistinguishesExplicitCompletionFromIncompleteCoverageAndUncompletedProgress() {
+        val stubEpisode = TrackedEpisode(
+            Episode(
+                seriesRef = ref("100"),
+                seasonRef = null,
+                externalRef = ref("501"),
+                seasonNumber = 1,
+                episodeNumber = 1,
+                title = null,
+                airDate = null
+            ),
+            EpisodeWatchState.Watched(watchedAt)
+        )
+        val stubSeason = CachedSeason(
+            season = Season(ref("100"), externalRef = null, seasonNumber = 1, episodeCount = 0),
+            metadataUpdatedAt = Instant.EPOCH,
+            episodesFetchedAt = null,
+            episodes = listOf(stubEpisode),
+            progress = deriveSeasonProgress(listOf(stubEpisode)),
+            episodeCacheFreshness = null,
+            isKnownEmpty = false
+        )
+        assertFalse(stubSeason.hasSufficientEpisodeCoverage())
+
+        // Missing metadata + explicit completion remains recognizable as completed.
+        val completedStub = deriveSeriesProgress(listOf(stubSeason), hasExplicitCompletion = true)
+        assertEquals(SeriesMetadataState.MISSING, completedStub.metadataState)
+        assertTrue(completedStub.hasExplicitCompletion)
+        assertTrue(completedStub.isComplete)
+        assertEquals(SeriesTrackingState.WATCHED, resolveSeriesTrackingState(true, completedStub, false))
+        assertEquals(SeriesTrackingState.ABANDONED, resolveSeriesTrackingState(true, completedStub, true))
+
+        // Missing metadata with zero stub episodes + explicit completion stays WATCHED, not WATCH_LATER.
+        val completedNoSeasons = deriveSeriesProgress(emptyList(), hasExplicitCompletion = true)
+        assertEquals(SeriesMetadataState.MISSING, completedNoSeasons.metadataState)
+        assertTrue(completedNoSeasons.isComplete)
+        assertEquals(SeriesTrackingState.WATCHED, resolveSeriesTrackingState(true, completedNoSeasons, false))
+
+        // Missing metadata WITHOUT explicit completion stays WATCHING.
+        val watchingStub = deriveSeriesProgress(listOf(stubSeason), hasExplicitCompletion = false)
+        assertEquals(SeriesMetadataState.MISSING, watchingStub.metadataState)
+        assertFalse(watchingStub.isComplete)
+        assertEquals(SeriesTrackingState.WATCHING, resolveSeriesTrackingState(true, watchingStub, false))
+
+        // Provider season metadata declaring unfetched episodes = INCOMPLETE coverage, NOT complete even with explicit row.
+        val providerIncomplete = listOf(
+            cachedSeason(1, SeasonProgress(2, 2, true)),
+            cachedSeason(2, SeasonProgress.EMPTY, episodeCount = 3, cachedEpisodes = 0, fetchedAt = null)
+        )
+        val incomplete = deriveSeriesProgress(providerIncomplete, hasExplicitCompletion = true)
+        assertEquals(SeriesMetadataState.INCOMPLETE, incomplete.metadataState)
+        assertTrue(incomplete.hasExplicitCompletion)
+        assertFalse(incomplete.isComplete)
+        assertEquals(SeriesTrackingState.WATCHING, resolveSeriesTrackingState(true, incomplete, false))
+    }
+
     private fun state(episode: Episode, at: Instant?) = deriveEpisodeWatchState(episode, at, today)
 
     private fun tracked(number: Int, state: EpisodeWatchState) = TrackedEpisode(episode(number, today), state)

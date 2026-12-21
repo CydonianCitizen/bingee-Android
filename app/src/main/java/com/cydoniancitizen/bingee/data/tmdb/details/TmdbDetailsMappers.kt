@@ -7,24 +7,26 @@ import com.cydoniancitizen.bingee.core.model.MediaSource
 import com.cydoniancitizen.bingee.core.model.MediaType
 import com.cydoniancitizen.bingee.core.model.ProductionStatus
 import com.cydoniancitizen.bingee.data.tmdb.TmdbImageUrlResolver
+import com.cydoniancitizen.bingee.data.tmdb.distinctOriginalTitle
+import com.cydoniancitizen.bingee.data.tmdb.normalizedOptional
+import com.cydoniancitizen.bingee.data.tmdb.parseTmdbDate
+import com.cydoniancitizen.bingee.data.tmdb.preferredTmdbTitle
 import java.time.Duration
-import java.time.LocalDate
-import java.time.format.DateTimeParseException
 import java.util.Locale
 
 internal object TmdbMovieDetailsMapper {
     fun map(dto: TmdbMovieDetailsDto): MediaDetails? {
         val id = dto.id?.takeIf { it > 0 } ?: return null
-        val title = preferredTitle(dto.title, dto.originalTitle) ?: return null
+        val title = preferredTmdbTitle(dto.title, dto.originalTitle) ?: return null
         return MediaDetails(
             externalRef = ExternalMediaRef(MediaSource.TMDB, id.toString()),
             mediaType = MediaType.MOVIE,
             title = title,
-            originalTitle = distinctOriginal(title, dto.originalTitle),
+            originalTitle = distinctOriginalTitle(title, dto.originalTitle),
             overview = dto.overview.normalizedOptional(),
             posterUrl = TmdbImageUrlResolver.detailPoster(dto.posterPath),
             backdropUrl = TmdbImageUrlResolver.detailBackdrop(dto.backdropPath),
-            releaseDate = parseDate(dto.releaseDate),
+            releaseDate = parseTmdbDate(dto.releaseDate),
             productionStatus = mapStatus(dto.status),
             originalLanguage = dto.originalLanguage.normalizedOptional(),
             runtime = dto.runtime.positiveDuration(),
@@ -36,16 +38,16 @@ internal object TmdbMovieDetailsMapper {
 internal object TmdbTvDetailsMapper {
     fun map(dto: TmdbTvDetailsDto): MediaDetails? {
         val id = dto.id?.takeIf { it > 0 } ?: return null
-        val title = preferredTitle(dto.name, dto.originalName) ?: return null
+        val title = preferredTmdbTitle(dto.name, dto.originalName) ?: return null
         return MediaDetails(
             externalRef = ExternalMediaRef(MediaSource.TMDB, id.toString()),
             mediaType = MediaType.SERIES,
             title = title,
-            originalTitle = distinctOriginal(title, dto.originalName),
+            originalTitle = distinctOriginalTitle(title, dto.originalName),
             overview = dto.overview.normalizedOptional(),
             posterUrl = TmdbImageUrlResolver.detailPoster(dto.posterPath),
             backdropUrl = TmdbImageUrlResolver.detailBackdrop(dto.backdropPath),
-            releaseDate = parseDate(dto.firstAirDate),
+            releaseDate = parseTmdbDate(dto.firstAirDate),
             productionStatus = mapStatus(dto.status),
             originalLanguage = dto.originalLanguage.normalizedOptional(),
             episodeRuntime = dto.episodeRunTime.orEmpty().firstOrNull { it > 0 }.positiveDuration(),
@@ -55,12 +57,6 @@ internal object TmdbTvDetailsMapper {
         )
     }
 }
-
-private fun preferredTitle(localized: String?, original: String?): String? =
-    localized.normalizedOptional() ?: original.normalizedOptional()
-
-private fun distinctOriginal(title: String, original: String?): String? =
-    original.normalizedOptional()?.takeUnless { it.equals(title, ignoreCase = true) }
 
 private fun mapGenres(genres: List<TmdbGenreDto>?): List<Genre> = genres.orEmpty()
     .mapNotNull { genre ->
@@ -81,14 +77,6 @@ private fun mapStatus(value: String?): ProductionStatus = when (value?.trim()?.l
     "canceled", "cancelled" -> ProductionStatus.CANCELED
     "pilot" -> ProductionStatus.PILOT
     else -> ProductionStatus.UNKNOWN
-}
-
-private fun String?.normalizedOptional(): String? = this?.trim()?.takeIf(String::isNotEmpty)
-
-private fun parseDate(value: String?): LocalDate? = try {
-    value.normalizedOptional()?.let(LocalDate::parse)
-} catch (_: DateTimeParseException) {
-    null
 }
 
 private fun Int?.positiveDuration(): Duration? = this?.takeIf { it > 0 }?.let { Duration.ofMinutes(it.toLong()) }

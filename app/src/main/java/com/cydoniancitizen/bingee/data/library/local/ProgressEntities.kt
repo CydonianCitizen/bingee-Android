@@ -33,7 +33,7 @@ internal data class SeasonEntity(
     val localMediaId: Long,
     val source: MediaSource,
     @ColumnInfo(name = "external_id")
-    val externalId: String,
+    val externalId: String?,
     @ColumnInfo(name = "season_number")
     val seasonNumber: Int,
     val name: String?,
@@ -57,7 +57,7 @@ internal data class SeasonEntity(
     init {
         require(localSeasonId >= 0) { "Local season ID must not be negative" }
         require(localMediaId >= 0) { "Local media ID must not be negative" }
-        require(externalId.isNotBlank()) { "Persisted season external ID must not be blank" }
+        require(externalId == null || externalId.isNotBlank()) { "Persisted season external ID must not be blank" }
         require(seasonNumber >= 0) { "Season number must not be negative" }
         require(episodeCount >= 0) { "Episode count must not be negative" }
     }
@@ -90,7 +90,7 @@ internal data class EpisodeEntity(
     val externalId: String,
     @ColumnInfo(name = "episode_number")
     val episodeNumber: Int,
-    val title: String,
+    val title: String?,
     val overview: String?,
     @ColumnInfo(name = "air_date")
     val airDate: LocalDate?,
@@ -106,7 +106,7 @@ internal data class EpisodeEntity(
         require(localSeasonId >= 0) { "Local season ID must not be negative" }
         require(externalId.isNotBlank()) { "Persisted episode external ID must not be blank" }
         require(episodeNumber > 0) { "Episode number must be positive" }
-        require(title.isNotBlank()) { "Persisted episode title must not be blank" }
+        require(title == null || title.isNotBlank()) { "Persisted episode title must not be blank" }
         require(runtimeMinutes == null || runtimeMinutes > 0) { "Episode runtime must be positive" }
     }
 }
@@ -127,7 +127,9 @@ internal data class EpisodeWatchProgressEntity(
     @ColumnInfo(name = "local_episode_id")
     val localEpisodeId: Long,
     @ColumnInfo(name = "watched_at")
-    val watchedAt: Instant
+    val watchedAt: Instant,
+    @ColumnInfo(name = "undo_token")
+    val undoToken: String? = null
 )
 
 @Entity(

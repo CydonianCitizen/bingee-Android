@@ -44,7 +44,7 @@ private fun TvRefreshingPreview() = PreviewState(
                 FakeMediaData.previewSeasons,
                 deriveSeriesProgress(FakeMediaData.previewSeasons)
             ),
-            expandedSeasons = FakeMediaData.previewSeasons.map { it.season.externalRef }.toSet(),
+            expandedSeasons = FakeMediaData.previewSeasons.map { it.season.seasonNumber }.toSet(),
             pendingEpisodes = setOf(
                 FakeMediaData.previewSeasons[1].episodes.first().episode.externalRef
             )
@@ -65,9 +65,9 @@ private fun StaleErrorPreview() = PreviewState(
                 FakeMediaData.previewSeasons,
                 deriveSeriesProgress(FakeMediaData.previewSeasons)
             ),
-            expandedSeasons = setOf(FakeMediaData.previewSeasons[1].season.externalRef),
+            expandedSeasons = setOf(FakeMediaData.previewSeasons[1].season.seasonNumber),
             seasonLoads = mapOf(
-                FakeMediaData.previewSeasons[1].season.externalRef to
+                FakeMediaData.previewSeasons[1].season.seasonNumber to
                     SeasonLoadState.Error(AppError.NetworkUnavailable)
             )
         )
@@ -164,7 +164,7 @@ private fun longSeasonState() = MediaDetailsUiState(
             listOf(FakeMediaData.longSeason),
             deriveSeriesProgress(listOf(FakeMediaData.longSeason))
         ),
-        expandedSeasons = setOf(FakeMediaData.longSeason.season.externalRef)
+        expandedSeasons = setOf(FakeMediaData.longSeason.season.seasonNumber)
     )
 )
 

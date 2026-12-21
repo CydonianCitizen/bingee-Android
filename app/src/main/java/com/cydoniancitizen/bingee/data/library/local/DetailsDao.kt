@@ -101,6 +101,7 @@ internal abstract class DetailsDao {
             updateMedia(
                 candidate.copy(
                     localMediaId = existing.localMediaId,
+                    releaseYear = candidate.releaseDate?.year ?: candidate.releaseYear ?: existing.releaseYear,
                     createdAt = existing.createdAt,
                     isFavorite = existing.isFavorite,
                     favoriteAddedAt = existing.favoriteAddedAt,

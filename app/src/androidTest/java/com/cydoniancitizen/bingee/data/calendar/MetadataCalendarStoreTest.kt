@@ -12,11 +12,15 @@ import com.cydoniancitizen.bingee.core.model.MediaType
 import com.cydoniancitizen.bingee.core.model.Season
 import com.cydoniancitizen.bingee.core.result.AppResult
 import com.cydoniancitizen.bingee.data.library.local.BingeeDatabase
+import com.cydoniancitizen.bingee.data.library.local.ProgressWriteOutcome
+import com.cydoniancitizen.bingee.data.library.toDomain
 import com.cydoniancitizen.bingee.data.tmdb.series.TmdbSeasonPayload
+import com.cydoniancitizen.bingee.testutil.TestCalendarDateSource
 import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.util.UUID
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -35,21 +39,28 @@ class MetadataCalendarStoreTest {
     private val seriesRef = ref("series")
     private val seasonRef = ref("season")
 
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val databaseName = "calendar-${UUID.randomUUID()}.db"
+    private val today = LocalDate.of(2026, 8, 3)
+
     @Before
     fun createDatabase() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        database = Room.inMemoryDatabaseBuilder(context, BingeeDatabase::class.java).build()
+        database = Room.databaseBuilder(context, BingeeDatabase::class.java, databaseName).build()
         store = RoomMetadataCalendarStore(
             database,
             database.detailsDao(),
             database.seriesDao(),
             database.releaseEventDao(),
-            ReleaseEventProjector()
+            ReleaseEventProjector(),
+            TestCalendarDateSource(today)
         )
     }
 
     @After
-    fun closeDatabase() = database.close()
+    fun closeDatabase() {
+        database.close()
+        context.deleteDatabase(databaseName)
+    }
 
     @Test
     fun metadataWritesProjectMovieSeasonAndEpisodeEvents() = runBlocking {
@@ -159,6 +170,78 @@ class MetadataCalendarStoreTest {
         assertEquals(movieRef, events.value.single().mediaRef)
         assertTrue(repository.markRefreshSuccessful(now) is AppResult.Success)
         assertEquals(now, (repository.observeLastSuccessfulRefresh().first() as AppResult.Success).value)
+    }
+
+    @Test
+    fun replacingSeasonOrEpisodeExternalIdDeletesOrphanedReleaseEvents() = runBlocking {
+        val firstSeason =
+            Season(seriesRef, ref("season-old"), 1, "Season 1", airDate = LocalDate.of(2026, 8, 5), episodeCount = 1)
+        val firstEpisode =
+            Episode(seriesRef, ref("season-old"), ref("ep-old"), 1, 1, "Ep 1", airDate = LocalDate.of(2026, 8, 6))
+        store.storeDetails(seriesRef, series("Show"), listOf(firstSeason), now, "en-US")
+        store.storeSeason(seriesRef, TmdbSeasonPayload(firstSeason, listOf(firstEpisode)), now)
+        assertEquals(2, count("release_events"))
+
+        val nextSeason = firstSeason.copy(externalRef = ref("season-new"))
+        val nextEpisode = firstEpisode.copy(seasonRef = ref("season-new"), externalRef = ref("ep-new"))
+        store.storeDetails(seriesRef, series("Show"), listOf(nextSeason), now.plusSeconds(60), "en-US")
+        store.storeSeason(seriesRef, TmdbSeasonPayload(nextSeason, listOf(nextEpisode)), now.plusSeconds(60))
+
+        assertEquals(2, count("release_events"))
+        assertEquals(0, count("release_events", "subject_external_id IN ('season-old', 'ep-old')"))
+    }
+
+    @Test
+    fun newAiredEpisodeReopensAutomaticallyCompletedSeries() = runBlocking {
+        verifyRefreshAndCatchUp(personalDate = null)
+    }
+
+    @Test
+    fun personalCompletionDateSurvivesNewEpisodeAndDatabaseReopen() = runBlocking {
+        verifyRefreshAndCatchUp(personalDate = today.minusDays(3))
+    }
+
+    private suspend fun verifyRefreshAndCatchUp(personalDate: LocalDate?) {
+        val seasonOne = Season(seriesRef, ref("s1"), 1, "Season 1", episodeCount = 1)
+        val epOne = Episode(seriesRef, ref("s1"), ref("e1"), 1, 1, "Ep 1", airDate = today.minusDays(5))
+        val firstCompletion = now.minusSeconds(86400)
+        store.storeDetails(seriesRef, series("Show"), listOf(seasonOne), firstCompletion, "en-US")
+        store.storeSeason(seriesRef, TmdbSeasonPayload(seasonOne, listOf(epOne)), firstCompletion)
+        database.watchProgressDao().markEpisodeWatched(MediaSource.TMDB, "e1", today.minusDays(1), firstCompletion)
+
+        suspend fun edit(date: LocalDate?) = database.watchProgressDao()
+            .setMediaWatchedDate(MediaSource.TMDB, MediaType.SERIES, "series", date, now, today)
+
+        if (personalDate != null) assertEquals(ProgressWriteOutcome.SUCCESS, edit(personalDate))
+
+        suspend fun assertSeries(complete: Boolean) {
+            val dao = database.libraryDao()
+            val progress = dao.observeLibraryProgress(today).first().single()
+            val viewing = dao.observePersonalViewing().first().single().toDomain(currentProgress = progress)
+            assertEquals(complete, viewing.isCompletedTitle)
+            assertEquals(firstCompletion, viewing.seriesCompletedAt)
+            assertEquals(personalDate, viewing.watchedDate)
+            assertEquals(personalDate, progress.seriesWatchedDate)
+        }
+
+        assertSeries(complete = true)
+        val updatedSeason = seasonOne.copy(episodeCount = 2)
+        val epTwo = epOne.copy(externalRef = ref("e2"), episodeNumber = 2, airDate = today)
+        store.storeDetails(seriesRef, series("Show"), listOf(updatedSeason), now, "en-US")
+        assertSeries(complete = false)
+        val payload = TmdbSeasonPayload(updatedSeason, listOf(epOne, epTwo))
+        repeat(2) {
+            store.storeSeason(seriesRef, payload, now.plusSeconds(it.toLong()))
+            assertSeries(complete = false)
+        }
+        assertEquals(ProgressWriteOutcome.INCOMPLETE, edit(today))
+        database.close()
+        createDatabase()
+        assertSeries(complete = false)
+        database.watchProgressDao().markEpisodeWatched(MediaSource.TMDB, "e2", today, now.plusSeconds(60))
+        store.storeSeason(seriesRef, payload, now.plusSeconds(120))
+        assertSeries(complete = true)
+        assertEquals(ProgressWriteOutcome.SUCCESS, edit(today))
     }
 
     private fun movie(title: String, date: LocalDate?, externalRef: ExternalMediaRef = movieRef) = MediaDetails(

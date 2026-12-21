@@ -193,7 +193,6 @@ internal class HistoryViewModel @Inject constructor(
                             loading = false,
                             loadingMore = false,
                             page = snapshot.page,
-                            overview = snapshot.overview,
                             error = null,
                             anchorKey = saved["history_anchor"],
                             anchorOffset =

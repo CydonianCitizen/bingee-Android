@@ -135,6 +135,22 @@ class DefaultCalendarRefreshCoordinatorTest {
     }
 
     @Test
+    fun backgroundRefreshCanRunWhileAReplacementCredentialIsBeingValidated() = runTest {
+        val target = BackgroundRefreshTarget(ref("1"), MediaType.MOVIE)
+        val details = FakeDetailsRepository()
+        val coordinator = coordinator(
+            emptyList(),
+            details,
+            FakeSeriesRepository(),
+            FakeCalendarRepository(),
+            TmdbCredentialStatus.Validating(hasStoredCredential = true)
+        )
+
+        assertEquals(CalendarRefreshOutcome.COMPLETE_SUCCESS, coordinator.refresh(listOf(target)).outcome)
+        assertEquals(1, details.calls.size)
+    }
+
+    @Test
     fun movieSuccessBackfillsAndMarksSuccessfulTimestamp() = runTest {
         val calendar = FakeCalendarRepository()
         val details = FakeDetailsRepository()

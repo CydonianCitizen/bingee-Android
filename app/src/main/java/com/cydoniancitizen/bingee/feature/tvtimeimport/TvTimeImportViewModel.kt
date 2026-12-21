@@ -2,6 +2,7 @@
 
 package com.cydoniancitizen.bingee.feature.tvtimeimport
 
+import android.database.sqlite.SQLiteException
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -35,7 +36,9 @@ import com.cydoniancitizen.bingee.data.imports.tvtime.TvTimeTmdbGateway
 import com.cydoniancitizen.bingee.di.DefaultDispatcher
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.Clock
+import java.util.logging.Logger
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -79,6 +82,7 @@ internal enum class TvTimeImportUiFailure {
     RATE_LIMIT,
     NETWORK,
     PLAN_REQUIRES_REVIEW,
+    PREVIEW_STORAGE,
     TRANSACTION,
     UNKNOWN
 }
@@ -252,6 +256,7 @@ internal class TvTimeImportViewModel @Inject constructor(
         )
     private val reviewMutex = Mutex()
     private var reviewGeneration = 0L
+    private var previewGeneration = 0L
     private var document: ImportedSourceDocument? = null
     private var plan: TvTimeImportPlan? = null
     private var operation: Job? = null
@@ -461,25 +466,33 @@ internal class TvTimeImportViewModel @Inject constructor(
 
     fun preparePreview() {
         val source = document ?: return
-        if (mutableState.value.matchReport == null || isBusy()) return
-        mutableState.update { it.copy(stage = TvTimeImportStage.PREPARING_PLAN, failure = null) }
+        if (mutableState.value.matchReport == null) return
+        if (mutableState.value.stage == TvTimeImportStage.PREPARING_PLAN) {
+            operation?.cancel()
+        } else if (isBusy()) {
+            return
+        }
+        val generation = ++previewGeneration
+        plan = null
+        mutableState.update { it.copy(stage = TvTimeImportStage.PREPARING_PLAN, failure = null, preview = null) }
         operation = viewModelScope.launch {
-            // Include edits queued before the user requested a preview.
-            val report = reviewMutex.withLock { mutableState.value.matchReport } ?: return@launch
-            when (val result = planBuilder.build(source, report, clock.instant())) {
-                is TvTimeImportPlanResult.Failure -> {
-                    mutableState.update {
-                        it.copy(
-                            stage = TvTimeImportStage.REVIEW,
-                            failure = result.failure.toUiFailure()
-                        )
+            try {
+                // Include edits queued before the user requested a preview.
+                val report = reviewMutex.withLock { mutableState.value.matchReport } ?: return@launch
+                val result = planBuilder.build(source, report, clock.instant())
+                ensureActive()
+                when (result) {
+                    is TvTimeImportPlanResult.Failure -> mutableState.update {
+                        it.copy(stage = TvTimeImportStage.REVIEW, failure = result.failure.toUiFailure())
+                    }
+                    is TvTimeImportPlanResult.Success -> {
+                        if (mutableState.publishPreview { store.preview(result.plan) }) plan = result.plan
                     }
                 }
-                is TvTimeImportPlanResult.Success -> {
-                    plan = result.plan
-                    val preview = store.preview(result.plan)
-                    mutableState.update { it.copy(stage = TvTimeImportStage.PREVIEW, preview = preview) }
-                }
+            } catch (cancelled: CancellationException) {
+                // Superseding and cancelling the job already set the new screen state.
+                if (generation == previewGeneration) mutableState.update { it.copy(stage = TvTimeImportStage.REVIEW) }
+                throw cancelled
             }
         }
     }
@@ -503,6 +516,7 @@ internal class TvTimeImportViewModel @Inject constructor(
     }
 
     fun cancelReview() {
+        previewGeneration++
         reviewGeneration++
         operation?.cancel()
         searchJobs.values.forEach(Job::cancel)
@@ -521,7 +535,9 @@ internal class TvTimeImportViewModel @Inject constructor(
         val generation = reviewGeneration
         viewModelScope.launch {
             reviewMutex.withLock {
-                if (generation != reviewGeneration) return@withLock
+                if (generation != reviewGeneration || mutableState.value.stage != TvTimeImportStage.REVIEW) {
+                    return@withLock
+                }
                 mutableState.updateReviewReport(defaultDispatcher, transform)
             }
         }
@@ -592,4 +608,20 @@ private fun TvTimePlanFailure.toUiFailure(): TvTimeImportUiFailure = when (reaso
         AppError.RateLimited -> TvTimeImportUiFailure.RATE_LIMIT
         else -> TvTimeImportUiFailure.UNKNOWN
     }
+}
+
+internal suspend fun MutableStateFlow<TvTimeImportUiState>.publishPreview(
+    read: suspend () -> TvTimeImportPreview
+): Boolean {
+    val preview = try {
+        read()
+    } catch (_: SQLiteException) {
+        currentCoroutineContext().ensureActive()
+        Logger.getLogger("TvTimeImport").warning("Local database unavailable during import preview")
+        update { it.copy(stage = TvTimeImportStage.REVIEW, failure = TvTimeImportUiFailure.PREVIEW_STORAGE) }
+        return false
+    }
+    currentCoroutineContext().ensureActive()
+    update { it.copy(stage = TvTimeImportStage.PREVIEW, preview = preview, failure = null) }
+    return true
 }

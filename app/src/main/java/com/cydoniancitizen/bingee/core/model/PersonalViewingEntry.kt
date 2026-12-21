@@ -33,6 +33,7 @@ data class PersonalViewingEntry(
     val seriesIsCurrentlyComplete: Boolean? = null,
     val genres: List<Genre> = emptyList(),
     val releaseDate: LocalDate? = null,
+    val releaseYear: Int? = releaseDate?.year,
     val personalRatingUpdatedAt: Instant? = null
 ) {
     init {

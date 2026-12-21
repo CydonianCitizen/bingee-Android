@@ -33,6 +33,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
@@ -336,12 +337,20 @@ class MediaDetailsScreenTest {
     @Test
     fun ongoingSeriesUsesAvailableEpisodeCompletionWordingAndKeepsAutomaticDate() {
         val cached = fetchedSeason(1, "Season 1", watched = 2, trackable = 2)
-        setDetails(seriesState(listOf(cached)).copy(isInLibrary = true, seriesCompletedAt = Instant.EPOCH))
+        var writes = 0
+        val state = seriesState(listOf(cached)).copy(
+            isInLibrary = true,
+            seriesCompletedAt = Instant.parse("2026-08-17T12:00:00Z")
+        )
+        setDetailsState({ state }, onSetWatchedDate = { writes++ })
         val label = context.getString(R.string.available_completion_date_edit)
         scrollTo(hasContentDescription(label))
-        composeRule.onNodeWithContentDescription(label).assertIsDisplayed()
         composeRule.onNodeWithContentDescription(context.getString(R.string.completion_date_edit)).assertDoesNotExist()
         composeRule.onNodeWithText(context.getString(R.string.watched_date_clear)).assertDoesNotExist()
+        composeRule.onNodeWithContentDescription(label).assertIsDisplayed().performClick()
+        composeRule.onNodeWithText(context.getString(R.string.action_save)).performClick()
+        composeRule.onNode(isDialog()).assertDoesNotExist()
+        composeRule.runOnIdle { assertEquals(0, writes) }
     }
 
     @Test
@@ -428,7 +437,7 @@ class MediaDetailsScreenTest {
             )
         )
         setDetailsState({ state }, onToggleSeasonExpanded = {
-            state = state.copy(series = state.series.copy(expandedSeasons = setOf(cached.season.externalRef)))
+            state = state.copy(series = state.series.copy(expandedSeasons = setOf(cached.season.seasonNumber)))
         })
         scrollTo(hasText(context.getString(R.string.detail_go_to_episode)))
         composeRule.mainClock.autoAdvance = false
@@ -476,14 +485,16 @@ class MediaDetailsScreenTest {
             expansions.incrementAndGet()
             state = state.copy(
                 series = state.series.copy(
-                    expandedSeasons = state.series.expandedSeasons + season.season.externalRef,
-                    seasonLoads = mapOf(season.season.externalRef to SeasonLoadState.Refreshing)
+                    expandedSeasons = state.series.expandedSeasons + season.season.seasonNumber,
+                    seasonLoads = mapOf(season.season.seasonNumber to SeasonLoadState.Refreshing)
                 )
             )
         }, onToggleEpisode = { toggled.set(it.episode.episodeNumber == 50) }, onRetrySeason = {
             retries.incrementAndGet()
             state = state.copy(
-                series = state.series.copy(seasonLoads = mapOf(cached.season.externalRef to SeasonLoadState.Refreshing))
+                series = state.series.copy(
+                    seasonLoads = mapOf(cached.season.seasonNumber to SeasonLoadState.Refreshing)
+                )
             )
         })
         scrollTo(hasText(context.getString(R.string.detail_go_to_episode)))
@@ -495,7 +506,9 @@ class MediaDetailsScreenTest {
         composeRule.runOnIdle {
             state = state.copy(
                 series = state.series.copy(
-                    seasonLoads = mapOf(cached.season.externalRef to SeasonLoadState.Error(AppError.NetworkUnavailable))
+                    seasonLoads = mapOf(
+                        cached.season.seasonNumber to SeasonLoadState.Error(AppError.NetworkUnavailable)
+                    )
                 )
             )
         }
@@ -517,29 +530,29 @@ class MediaDetailsScreenTest {
         assertEquals(1, expansions.get())
         composeRule.onNodeWithText(label).assertIsDisplayed().performClick()
         assertTrue(toggled.get())
-        assertEquals(setOf(cached.season.externalRef), state.series.expandedSeasons)
+        assertEquals(setOf(cached.season.seasonNumber), state.series.expandedSeasons)
     }
 
     @Test
     fun oneSeasonLoadingFailureAndRetryKeepAnotherSeasonConsultable() {
         val saved = fetchedSeason(1, "Saved season", watched = 1, trackable = 1)
         val missing = season(2, "Missing season", expanded = false)
-        val ref = missing.season.externalRef
+        val number = missing.season.seasonNumber
         var state by mutableStateOf(
             seriesState(listOf(saved, missing)).let {
-                it.copy(series = it.series.copy(expandedSeasons = setOf(saved.season.externalRef, ref)))
+                it.copy(series = it.series.copy(expandedSeasons = setOf(saved.season.seasonNumber, number)))
             }
         )
         val retries = mutableListOf<Int>()
         val writes = AtomicInteger()
         setDetailsState({ state }, onRetrySeason = {
             retries += it.season.seasonNumber
-            state = state.copy(series = state.series.copy(seasonLoads = mapOf(ref to SeasonLoadState.Loading)))
+            state = state.copy(series = state.series.copy(seasonLoads = mapOf(number to SeasonLoadState.Loading)))
         }, onToggleEpisode = { writes.incrementAndGet() })
         val savedLabel = context.getString(R.string.detail_episode_title, 1, "Saved season episode 1")
         val loading = SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)
         composeRule.runOnIdle {
-            state = state.copy(series = state.series.copy(seasonLoads = mapOf(ref to SeasonLoadState.Loading)))
+            state = state.copy(series = state.series.copy(seasonLoads = mapOf(number to SeasonLoadState.Loading)))
         }
         scrollTo(loading)
         composeRule.onNode(loading).assertIsDisplayed()
@@ -548,7 +561,7 @@ class MediaDetailsScreenTest {
         composeRule.runOnIdle {
             state = state.copy(
                 series = state.series.copy(
-                    seasonLoads = mapOf(ref to SeasonLoadState.Error(AppError.NetworkUnavailable))
+                    seasonLoads = mapOf(number to SeasonLoadState.Error(AppError.NetworkUnavailable))
                 )
             )
         }
@@ -567,9 +580,9 @@ class MediaDetailsScreenTest {
         scrollTo(hasText(savedLabel))
         composeRule.onNodeWithText(savedLabel).assertIsDisplayed()
         composeRule.runOnIdle {
-            state = state.copy(series = state.series.copy(seasonLoads = mapOf(ref to SeasonLoadState.Idle)))
+            state = state.copy(series = state.series.copy(seasonLoads = mapOf(number to SeasonLoadState.Idle)))
         }
-        assertEquals(setOf(saved.season.externalRef, ref), state.series.expandedSeasons)
+        assertEquals(setOf(saved.season.seasonNumber, number), state.series.expandedSeasons)
         assertEquals(0, writes.get())
     }
 
@@ -585,14 +598,14 @@ class MediaDetailsScreenTest {
             expansions.incrementAndGet()
             state = state.copy(
                 series = state.series.copy(
-                    expandedSeasons = setOf(missing.season.externalRef),
-                    seasonLoads = mapOf(missing.season.externalRef to SeasonLoadState.Loading)
+                    expandedSeasons = setOf(missing.season.seasonNumber),
+                    seasonLoads = mapOf(missing.season.seasonNumber to SeasonLoadState.Loading)
                 )
             )
         }, onRetrySeason = {
             retries.incrementAndGet()
             state = state.copy(
-                series = state.series.copy(seasonLoads = mapOf(missing.season.externalRef to SeasonLoadState.Loading))
+                series = state.series.copy(seasonLoads = mapOf(missing.season.seasonNumber to SeasonLoadState.Loading))
             )
         }, onToggleEpisode = { writes.incrementAndGet() })
         val go = context.getString(R.string.detail_go_to_episode)
@@ -607,7 +620,7 @@ class MediaDetailsScreenTest {
             state = state.copy(
                 series = state.series.copy(
                     seasonLoads = mapOf(
-                        missing.season.externalRef to SeasonLoadState.Error(AppError.NetworkUnavailable)
+                        missing.season.seasonNumber to SeasonLoadState.Error(AppError.NetworkUnavailable)
                     )
                 )
             )
@@ -677,7 +690,7 @@ class MediaDetailsScreenTest {
         val before = composeRule.onNode(hasScrollAction()).fetchSemanticsNode()
             .config[SemanticsProperties.VerticalScrollAxisRange].value()
         composeRule.runOnIdle {
-            state = initial.copy(series = initial.series.copy(expandedSeasons = setOf(cached.season.externalRef)))
+            state = initial.copy(series = initial.series.copy(expandedSeasons = setOf(cached.season.seasonNumber)))
         }
         composeRule.waitForIdle()
         val label = context.getString(R.string.detail_episode_title, 50, "Disappearing season episode 50")
@@ -753,7 +766,7 @@ class MediaDetailsScreenTest {
         val before = composeRule.onNode(hasScrollAction()).fetchSemanticsNode()
             .config[SemanticsProperties.VerticalScrollAxisRange].value()
         composeRule.runOnIdle {
-            state = state.copy(series = state.series.copy(expandedSeasons = setOf(otherSeasonRef)))
+            state = state.copy(series = state.series.copy(expandedSeasons = setOf(other.season.seasonNumber)))
         }
         composeRule.waitForIdle()
         val label = context.getString(R.string.detail_episode_title, 50, "Other episode 50")
@@ -793,7 +806,7 @@ class MediaDetailsScreenTest {
         setDetailsState(
             { state },
             onToggleSeasonExpanded = {
-                state = state.copy(series = state.series.copy(expandedSeasons = setOf(cached.season.externalRef)))
+                state = state.copy(series = state.series.copy(expandedSeasons = setOf(cached.season.seasonNumber)))
             },
             onToggleEpisode = { writes.incrementAndGet() }
         )
@@ -932,7 +945,7 @@ class MediaDetailsScreenTest {
         val cached = fetchedSeason(1, "Restored season", watched = 1, trackable = 2)
             .copy(episodesFetchedAt = null, episodeCacheFreshness = null)
         val original = seriesState(listOf(cached))
-        setDetails(original.copy(series = original.series.copy(expandedSeasons = setOf(cached.season.externalRef))))
+        setDetails(original.copy(series = original.series.copy(expandedSeasons = setOf(cached.season.seasonNumber))))
         val label = context.getString(R.string.detail_episode_title, 2, "Restored season episode 2")
         scrollTo(hasText(label))
         composeRule.onNodeWithText(label).assertIsDisplayed().assertHasClickAction()
@@ -1050,7 +1063,7 @@ class MediaDetailsScreenTest {
     }
 
     @Test
-    fun clearDateActionCommunicatesRemovalAndPassesNull() {
+    fun movieDateActionsPreserveUnchangedDateAndAllowExplicitEdits() {
         assertDateActions(
             content(movie()).copy(
                 isInLibrary = true,
@@ -1070,6 +1083,91 @@ class MediaDetailsScreenTest {
             .copy(isInLibrary = true, watchedDate = LocalDate.of(2026, 8, 17), seriesCompletedAt = Instant.EPOCH)
         assertTrue((completed.series.content as SeriesContentState.Ready).progress.isComplete)
         assertDateActions(completed, R.string.completion_date_edit)
+    }
+
+    @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+    @Test
+    fun pickerDomainIncludesBothBoundaryDaysAtUtcMidnight() {
+        val years = androidx.compose.material3.DatePickerDefaults.YearRange
+        assertEquals(1900..2100, years)
+        val first = LocalDate.of(years.first, 1, 1)
+        val last = LocalDate.of(years.last, 12, 31)
+        for (day in listOf(first, last)) {
+            assertEquals(day.toEpochDay() * 86_400_000L, day.pickerMillisOrNull(years))
+        }
+        for (day in listOf(LocalDate.MIN, first.minusDays(1), last.plusDays(1), LocalDate.MAX)) {
+            assertEquals(null, day.pickerMillisOrNull(years))
+        }
+    }
+
+    @Test
+    fun movieEditorPreservesAncientDateUntilExplicitReplacement() {
+        assertExtremeDateEditor(
+            content(movie()).copy(
+                isInLibrary = true,
+                watchedDate = LocalDate.MIN,
+                movieProgress = MovieProgressState.Ready(MovieWatchState.Watched(Instant.EPOCH))
+            ),
+            R.string.watched_date_edit
+        )
+    }
+
+    @Test
+    fun seriesEditorPreservesExtremeDateUntilExplicitReplacement() {
+        assertExtremeDateEditor(
+            seriesState(
+                listOf(fetchedSeason(1, "Season 1", watched = 2, trackable = 2)),
+                ProductionStatus.ENDED
+            ).copy(isInLibrary = true, watchedDate = LocalDate.MAX, seriesCompletedAt = Instant.EPOCH),
+            R.string.completion_date_edit
+        )
+    }
+
+    private fun assertExtremeDateEditor(initial: MediaDetailsUiState, editRes: Int) {
+        val writes = mutableListOf<LocalDate?>()
+        setDetailsState({ initial }, onSetWatchedDate = { writes.add(it) })
+        val context = localizedTestContext
+        val edit = composeRule.onNodeWithContentDescription(context.getString(editRes))
+        scrollTo(hasContentDescription(context.getString(editRes)))
+        edit.performClick()
+        val custom = context.getString(
+            R.string.label_value,
+            context.getString(R.string.watched_date_custom),
+            requireNotNull(initial.watchedDate).formatLocalized(context.resources.configuration.locales[0])
+        )
+        composeRule.onNode(hasText(custom) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
+            .performClick()
+        val save = hasText(context.getString(R.string.action_save))
+        composeRule.onNode(save and androidx.compose.ui.test.isNotEnabled()).assertExists()
+        androidx.test.espresso.Espresso.pressBack()
+        composeRule.onNode(save).performClick()
+        assertTrue(writes.isEmpty())
+        edit.performClick()
+        composeRule.onNodeWithText(context.getString(R.string.watched_date_today)).performClick()
+        composeRule.onNode(save).performClick()
+        assertEquals(listOf(initial.today), writes)
+    }
+
+    @Test
+    fun dateEditorWithoutCurrentDateRequiresAnExplicitChoice() {
+        val today = LocalDate.of(2026, 8, 18)
+        var saved: LocalDate? = null
+        composeRule.setContent {
+            BingeeTheme {
+                WatchedDateDialog(
+                    currentDate = null,
+                    today = today,
+                    releaseDate = null,
+                    onConfirm = { saved = it },
+                    onDismiss = {}
+                )
+            }
+        }
+        val save = composeRule.onNodeWithText(context.getString(R.string.action_save))
+        save.assertIsNotEnabled()
+        composeRule.onNodeWithText(context.getString(R.string.watched_date_today)).performClick()
+        save.performClick()
+        composeRule.runOnIdle { assertEquals(today, saved) }
     }
 
     private fun assertDateActions(initialState: MediaDetailsUiState, editLabelRes: Int) {
@@ -1118,6 +1216,22 @@ class MediaDetailsScreenTest {
         composeRule.onNodeWithText(cancelLabel).performClick()
         assertTrue(writes.isEmpty())
         composeRule.onNodeWithContentDescription(editLabel).performClick()
+        composeRule.onNodeWithText(saveLabel).performClick()
+        composeRule.onNode(isDialog()).assertDoesNotExist()
+        assertTrue("Saving an unchanged date should not write: $writes", writes.isEmpty())
+        composeRule.onNodeWithContentDescription(editLabel).performClick()
+        val customDateLabel = context.getString(
+            R.string.label_value,
+            context.getString(R.string.watched_date_custom),
+            date
+        )
+        val radioButton = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
+        composeRule.onNode(hasText(customDateLabel) and radioButton).assertIsSelected()
+        composeRule.runOnIdle { state = state.copy(watchedDate = LocalDate.of(2026, 8, 16)) }
+        composeRule.onNodeWithText(saveLabel).performClick()
+        assertTrue("Saving an unchanged draft should preserve a newer date: $writes", writes.isEmpty())
+        composeRule.onNodeWithContentDescription(editLabel).performClick()
+        composeRule.onNodeWithText(context.getString(R.string.watched_date_today)).performClick()
         composeRule.onNodeWithText(saveLabel).performClick()
         assertEquals(listOf(initialState.today), writes)
         composeRule.onNodeWithText(clearLabel).performScrollTo().performClick()
@@ -1196,10 +1310,15 @@ class MediaDetailsScreenTest {
         composeRule.runOnIdle { state = initial }
         if (details.mediaType == MediaType.SERIES) {
             composeRule.runOnIdle {
+                val progress = deriveSeriesProgress(
+                    emptyList(),
+                    hasProviderDetails =
+                    (initial.content as DetailContentState.Content).cached.fetchedAt != null
+                )
                 state = initial.copy(
-                    libraryProgress = LibraryProgress.Series(SeriesProgress.EMPTY),
+                    libraryProgress = LibraryProgress.Series(progress),
                     seriesCompletedAt = null,
-                    series = initial.series.copy(content = SeriesContentState.Ready(emptyList(), SeriesProgress.EMPTY))
+                    series = initial.series.copy(content = SeriesContentState.Ready(emptyList(), progress))
                 )
             }
             scrollTo(hasText(context.getString(R.string.detail_tracking_incomplete)))
@@ -1207,7 +1326,7 @@ class MediaDetailsScreenTest {
             composeRule.runOnIdle { state = initial }
             val season = (state.series.content as SeriesContentState.Ready).seasons.single()
             composeRule.runOnIdle {
-                state = state.copy(series = state.series.copy(expandedSeasons = setOf(season.season.externalRef)))
+                state = state.copy(series = state.series.copy(expandedSeasons = setOf(season.season.seasonNumber)))
             }
             val episode = context.getString(R.string.detail_episode_title, 1, "${adaptiveLongText()} episode 1")
             scrollTo(hasText(episode))
@@ -1257,6 +1376,7 @@ class MediaDetailsScreenTest {
             composeRule.onAllNodes(isDialog()).fetchSemanticsNodes().size == 1 &&
                 composeRule.onNode(isDialog()).isDisplayed()
         }
+        composeRule.onNodeWithText(context.getString(R.string.watched_date_today)).performClick()
         composeRule.onNodeWithText(save).performClick()
         assertEquals(listOf(initial.today), dateWrites)
         scrollTo(hasText(currentRating))
@@ -1305,16 +1425,18 @@ class MediaDetailsScreenTest {
         val cached = fetchedSeason(1, name, watched = 1, trackable = 2)
             .copy(episodeCacheFreshness = CacheFreshness.STALE)
         var state by mutableStateOf(seriesState(listOf(cached)))
-        val refreshes = mutableListOf<ExternalMediaRef>()
+        val refreshes = mutableListOf<Int>()
         setDetailsState(
             { state },
             onToggleSeasonExpanded = {
-                state = state.copy(series = state.series.copy(expandedSeasons = setOf(cached.season.externalRef)))
+                state = state.copy(series = state.series.copy(expandedSeasons = setOf(cached.season.seasonNumber)))
             },
             onRetrySeason = {
-                refreshes += it.season.externalRef
+                refreshes += it.season.seasonNumber
                 state = state.copy(
-                    series = state.series.copy(seasonLoads = mapOf(it.season.externalRef to SeasonLoadState.Refreshing))
+                    series = state.series.copy(
+                        seasonLoads = mapOf(it.season.seasonNumber to SeasonLoadState.Refreshing)
+                    )
                 )
             }
         )
@@ -1340,7 +1462,7 @@ class MediaDetailsScreenTest {
         assertNotEquals(context.getString(R.string.detail_refresh), refreshLabel)
         composeRule.onNodeWithContentDescription(refreshLabel)
             .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
-        assertEquals(listOf(cached.season.externalRef), refreshes)
+        assertEquals(listOf(cached.season.seasonNumber), refreshes)
         composeRule.onNodeWithContentDescription(refreshLabel).assertIsNotEnabled()
         val refreshing = context.getString(R.string.detail_season_refreshing)
         scrollTo(hasText(refreshing))
@@ -1354,7 +1476,7 @@ class MediaDetailsScreenTest {
             .fetchSemanticsNode().touchBoundsInRoot
         assertTrue(titleBounds.top >= backBounds.bottom)
         assertTrue(titleBounds.bottom <= composeRule.onRoot().fetchSemanticsNode().boundsInRoot.bottom)
-        assertEquals(setOf(cached.season.externalRef), state.series.expandedSeasons)
+        assertEquals(setOf(cached.season.seasonNumber), state.series.expandedSeasons)
         assertEquals(listOf(cached), (state.series.content as SeriesContentState.Ready).seasons)
         if (InstrumentationRegistry.getArguments().getString("captureM4") == "true") {
             val file = java.io.File(
@@ -1382,7 +1504,7 @@ class MediaDetailsScreenTest {
         )
         var state by mutableStateOf(
             seriesState(listOf(cached)).let {
-                it.copy(series = it.series.copy(expandedSeasons = setOf(cached.season.externalRef)))
+                it.copy(series = it.series.copy(expandedSeasons = setOf(cached.season.seasonNumber)))
             }
         )
         setDetailsState({ state })
@@ -1493,7 +1615,7 @@ class MediaDetailsScreenTest {
             seriesState(listOf(specials, regular)).let {
                 it.copy(
                     series = it.series.copy(
-                        expandedSeasons = setOf(regular.season.externalRef),
+                        expandedSeasons = setOf(regular.season.seasonNumber),
                         hideSpoilers = true
                     )
                 )
@@ -1505,7 +1627,9 @@ class MediaDetailsScreenTest {
             onToggleEpisode = { toggles += it.episode.seasonNumber to it.episode.episodeNumber },
             onToggleSeasonExpanded = {
                 state = state.copy(
-                    series = state.series.copy(expandedSeasons = state.series.expandedSeasons + it.season.externalRef)
+                    series = state.series.copy(
+                        expandedSeasons = state.series.expandedSeasons + it.season.seasonNumber
+                    )
                 )
             }
         )
@@ -1544,7 +1668,7 @@ class MediaDetailsScreenTest {
         composeRule.onNodeWithText(context.getString(R.string.detail_episode_title, 7, "Special reveal"))
             .assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
         assertEquals(listOf(1 to 2, 0 to 7), toggles)
-        assertEquals(setOf(regular.season.externalRef, specials.season.externalRef), state.series.expandedSeasons)
+        assertEquals(setOf(regular.season.seasonNumber, specials.season.seasonNumber), state.series.expandedSeasons)
     }
 
     @Test
@@ -1567,7 +1691,7 @@ class MediaDetailsScreenTest {
                         listOf(specials, regular),
                         SeriesProgress(1, 2, 0, 1, false)
                     ),
-                    expandedSeasons = setOf(regular.season.externalRef)
+                    expandedSeasons = setOf(regular.season.seasonNumber)
                 )
             )
         )
@@ -1616,7 +1740,7 @@ class MediaDetailsScreenTest {
             ).copy(
                 series = SeriesDetailUiState(
                     content = SeriesContentState.Ready(listOf(regular), SeriesProgress(1, 2, 0, 1, false)),
-                    expandedSeasons = setOf(regular.season.externalRef)
+                    expandedSeasons = setOf(regular.season.seasonNumber)
                 )
             ),
             onToggleEpisode = { toggled.set(true) }
@@ -1640,7 +1764,7 @@ class MediaDetailsScreenTest {
         val episodes = (1..300).map { number ->
             tracked(
                 base.season.seriesRef,
-                base.season.externalRef,
+                requireNotNull(base.season.externalRef),
                 1,
                 number,
                 "Episode $number",
@@ -1651,7 +1775,7 @@ class MediaDetailsScreenTest {
         val toggled = AtomicBoolean()
         setDetails(
             seriesState(listOf(long)).let {
-                it.copy(series = it.series.copy(expandedSeasons = setOf(long.season.externalRef)))
+                it.copy(series = it.series.copy(expandedSeasons = setOf(long.season.seasonNumber)))
             },
             onToggleEpisode = { toggled.set(it.episode.episodeNumber == 300) }
         )
@@ -1702,7 +1826,7 @@ class MediaDetailsScreenTest {
         val untrackable = fetchedSeason(2, "Season 2", watched = 0, trackable = 0, unaired = 2)
         val state = seriesState(listOf(pending, untrackable))
         setDetails(
-            state.copy(series = state.series.copy(pendingSeasons = setOf(pending.season.externalRef))),
+            state.copy(series = state.series.copy(pendingSeasons = setOf(pending.season.seasonNumber))),
             onToggleSeasonWatched = { throw AssertionError("A disabled checkbox must not toggle the season") }
         )
 

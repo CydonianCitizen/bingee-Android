@@ -153,7 +153,9 @@ internal class AndroidTvTimeZipGateway @Inject constructor(@param:ApplicationCon
                     throw TvTimeArchiveFailure(TvTimeArchiveFailureKind.TOO_MANY_ENTRIES)
                 }
                 val entry = enumeration.nextElement()
-                if (entry.size < 0 || entry.compressedSize < 0) {
+                if (entry.size < 0 || entry.compressedSize < 0 ||
+                    entry.compressedSize > TvTimeImportLimits.MAX_COMPRESSED_INPUT_BYTES
+                ) {
                     throw TvTimeArchiveFailure(TvTimeArchiveFailureKind.MALFORMED_ARCHIVE)
                 }
                 if (entry.size > TvTimeImportLimits.MAX_ENTRY_UNCOMPRESSED_BYTES) {
@@ -214,8 +216,10 @@ internal class AndroidTvTimeZipGateway @Inject constructor(@param:ApplicationCon
             throw TvTimeArchiveFailure(TvTimeArchiveFailureKind.OVERSIZED_ENTRY)
         }
         if (
-            size >= 0 && compressed > 0 &&
-            size > compressed * TvTimeImportLimits.MAX_COMPRESSION_RATIO
+            size > 0 && (
+                compressed == 0L ||
+                    (size - 1) / TvTimeImportLimits.MAX_COMPRESSION_RATIO >= compressed
+                )
         ) {
             throw TvTimeArchiveFailure(TvTimeArchiveFailureKind.SUSPICIOUS_COMPRESSION)
         }
@@ -340,6 +344,10 @@ private class ZipArchive(
                 }
                 if (totalRead > TvTimeImportLimits.MAX_TOTAL_UNCOMPRESSED_BYTES) {
                     throw TvTimeArchiveFailure(TvTimeArchiveFailureKind.OVERSIZED_TOTAL)
+                }
+                val compressed = raw.compressedSize
+                if (entryRead > compressed.coerceAtLeast(1024L) * TvTimeImportLimits.MAX_COMPRESSION_RATIO) {
+                    throw TvTimeArchiveFailure(TvTimeArchiveFailureKind.SUSPICIOUS_COMPRESSION)
                 }
             }
         }

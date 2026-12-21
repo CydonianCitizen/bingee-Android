@@ -8,7 +8,9 @@ import androidx.room.Query
 import androidx.room.Transaction
 import com.cydoniancitizen.bingee.core.model.MediaSource
 import com.cydoniancitizen.bingee.core.model.MediaType
+import com.cydoniancitizen.bingee.core.model.isSeriesComplete
 import com.cydoniancitizen.bingee.core.model.isValid
+import com.cydoniancitizen.bingee.core.model.resolveSeriesMetadataState
 import com.cydoniancitizen.bingee.core.model.validateWatchedDate
 import com.cydoniancitizen.bingee.domain.policy.ViewingDatePolicy
 import java.time.Instant
@@ -18,6 +20,7 @@ import kotlinx.coroutines.flow.Flow
 
 internal enum class ProgressWriteOutcome {
     SUCCESS,
+    UNCHANGED,
     NOT_FOUND,
     NOT_IN_LIBRARY,
     NOT_TRACKABLE,
@@ -34,8 +37,20 @@ internal data class MovieProgressRow(
 internal data class SeriesCompletionRow(
     @ColumnInfo(name = "watched_episodes") val watchedEpisodes: Int,
     @ColumnInfo(name = "trackable_episodes") val trackableEpisodes: Int,
+    @ColumnInfo(name = "has_provider_metadata") val hasProviderMetadata: Boolean,
     @ColumnInfo(name = "has_sufficient_coverage") val hasSufficientCoverage: Boolean
-)
+) {
+    val isComplete: Boolean
+        get() = isSeriesComplete(watchedEpisodes, trackableEpisodes, hasSufficientCoverage)
+
+    fun isCompleteWithExplicit(hasExplicitCompletion: Boolean): Boolean = isSeriesComplete(
+        watchedEpisodes = watchedEpisodes,
+        trackableEpisodes = trackableEpisodes,
+        hasSufficientCoverage = hasSufficientCoverage,
+        metadataState = resolveSeriesMetadataState(hasProviderMetadata, hasSufficientCoverage),
+        hasExplicitCompletion = hasExplicitCompletion
+    )
+}
 
 @Dao
 internal abstract class WatchProgressDao {
@@ -143,13 +158,31 @@ internal abstract class WatchProgressDao {
                   AND seasons.season_number > 0
                   AND (episodes.air_date IS NULL OR episodes.air_date <= :today)
             ) AS watched_episodes,
-            CASE WHEN NOT EXISTS (
+            CASE WHEN EXISTS (
+                SELECT 1
+                FROM media_details
+                WHERE media_details.local_media_id = :localMediaId
+                  AND media_details.details_fetched_at IS NOT NULL
+            ) OR EXISTS (
+                SELECT 1
+                FROM seasons
+                WHERE seasons.local_media_id = :localMediaId
+                  AND seasons.external_id IS NOT NULL
+            ) THEN 1 ELSE 0 END AS has_provider_metadata,
+            CASE WHEN EXISTS (
+                SELECT 1
+                FROM seasons
+                WHERE seasons.local_media_id = :localMediaId
+                  AND seasons.season_number > 0
+                  AND seasons.external_id IS NOT NULL
+            ) AND NOT EXISTS (
                 SELECT 1
                 FROM seasons
                 WHERE seasons.local_media_id = :localMediaId
                   AND seasons.season_number > 0
                   AND (
-                      seasons.episode_count != (
+                      seasons.external_id IS NULL
+                      OR seasons.episode_count != (
                           SELECT COUNT(*) FROM episodes
                           WHERE episodes.local_season_id = seasons.local_season_id
                       )
@@ -196,11 +229,13 @@ internal abstract class WatchProgressDao {
         source: MediaSource,
         externalId: String,
         today: LocalDate,
-        watchedAt: Instant
+        watchedAt: Instant,
+        undoToken: String? = null
     ): ProgressWriteOutcome {
         val episode = getEpisode(source, externalId) ?: return ProgressWriteOutcome.NOT_FOUND
         if (episode.airDate?.isAfter(today) == true) return ProgressWriteOutcome.NOT_TRACKABLE
-        insertEpisodeProgress(EpisodeWatchProgressEntity(episode.localEpisodeId, watchedAt))
+        val inserted = insertEpisodeProgress(EpisodeWatchProgressEntity(episode.localEpisodeId, watchedAt, undoToken))
+        if (inserted == -1L) return ProgressWriteOutcome.UNCHANGED
         reconcileSeriesCompletion(episode.localSeasonId, today, watchedAt)
         return ProgressWriteOutcome.SUCCESS
     }
@@ -209,15 +244,30 @@ internal abstract class WatchProgressDao {
     open suspend fun markEpisodeUnwatched(source: MediaSource, externalId: String): ProgressWriteOutcome {
         val episode = getEpisode(source, externalId) ?: return ProgressWriteOutcome.NOT_FOUND
         deleteEpisodeProgress(episode.localEpisodeId)
-        getSeasonByLocalId(episode.localSeasonId)
+        clearRegularSeriesCompletion(episode.localSeasonId)
+        return ProgressWriteOutcome.SUCCESS
+    }
+
+    @Query("DELETE FROM episode_watch_progress WHERE local_episode_id = :localEpisodeId AND undo_token = :token")
+    protected abstract suspend fun deleteOwnedEpisodeProgress(localEpisodeId: Long, token: String): Int
+
+    @Transaction
+    open suspend fun undoEpisodeWatch(source: MediaSource, externalId: String, token: String): ProgressWriteOutcome {
+        val episode = getEpisode(source, externalId) ?: return ProgressWriteOutcome.UNCHANGED
+        if (deleteOwnedEpisodeProgress(episode.localEpisodeId, token) == 0) return ProgressWriteOutcome.UNCHANGED
+        clearRegularSeriesCompletion(episode.localSeasonId)
+        return ProgressWriteOutcome.SUCCESS
+    }
+
+    private suspend fun clearRegularSeriesCompletion(localSeasonId: Long) {
+        getSeasonByLocalId(localSeasonId)
             ?.takeIf { it.seasonNumber > 0 }
             ?.let { deleteSeriesProgress(it.localMediaId) }
-        return ProgressWriteOutcome.SUCCESS
     }
 
     @Query(
         """
-        UPDATE episode_watch_progress SET watched_at = :edited
+        UPDATE episode_watch_progress SET watched_at = :edited, undo_token = NULL
         WHERE local_episode_id = :localEpisodeId AND watched_at = :expected
         """
     )
@@ -322,9 +372,13 @@ internal abstract class WatchProgressDao {
         mediaType: MediaType,
         externalId: String,
         watchedDate: LocalDate?,
-        now: Instant
+        now: Instant,
+        today: LocalDate? = null
     ): ProgressWriteOutcome {
         val media = getMedia(source, mediaType, externalId) ?: return ProgressWriteOutcome.NOT_FOUND
+        if (today != null && !validateWatchedDate(watchedDate, media.releaseDate, today).isValid()) {
+            return ProgressWriteOutcome.INCOMPLETE
+        }
         if (media.mediaType == MediaType.MOVIE) {
             val existing = getMovieProgressByMediaId(media.localMediaId)
             if (existing != null) {
@@ -334,29 +388,36 @@ internal abstract class WatchProgressDao {
             }
         } else {
             val existing = getSeriesProgressByMediaId(media.localMediaId) ?: return ProgressWriteOutcome.INCOMPLETE
+            val currentDate = today ?: now.atZone(ZoneId.systemDefault()).toLocalDate()
+            if (!getSeriesCompletion(media.localMediaId, currentDate).isCompleteWithExplicit(true)) {
+                return ProgressWriteOutcome.INCOMPLETE
+            }
             insertSeriesProgress(existing.copy(watchedDate = watchedDate))
         }
         return ProgressWriteOutcome.SUCCESS
     }
 
+    @Transaction
+    open suspend fun reconcileSeriesCompletion(
+        source: MediaSource,
+        seriesExternalId: String,
+        today: LocalDate,
+        completedAt: Instant
+    ) {
+        val media = getMedia(source, MediaType.SERIES, seriesExternalId) ?: return
+        reconcileSeriesCompletionByMediaId(media.localMediaId, today, completedAt)
+    }
+
     private suspend fun reconcileSeriesCompletion(localSeasonId: Long, today: LocalDate, completedAt: Instant) {
         val season = getSeasonByLocalId(localSeasonId) ?: return
         if (season.seasonNumber == 0) return
-        val completion = getSeriesCompletion(season.localMediaId, today)
-        if (completion.trackableEpisodes > 0 &&
-            completion.watchedEpisodes == completion.trackableEpisodes &&
-            completion.hasSufficientCoverage
-        ) {
-            val existing = getSeriesProgressByMediaId(season.localMediaId)
-            insertSeriesProgress(
-                SeriesWatchProgressEntity(
-                    season.localMediaId,
-                    existing?.watchedDate,
-                    existing?.completedAt ?: completedAt
-                )
-            )
-        } else {
-            deleteSeriesProgress(season.localMediaId)
+        reconcileSeriesCompletionByMediaId(season.localMediaId, today, completedAt)
+    }
+
+    private suspend fun reconcileSeriesCompletionByMediaId(localMediaId: Long, today: LocalDate, completedAt: Instant) {
+        if (getSeriesProgressByMediaId(localMediaId) != null) return
+        if (getSeriesCompletion(localMediaId, today).isComplete) {
+            insertSeriesProgress(SeriesWatchProgressEntity(localMediaId, completedAt = completedAt))
         }
     }
 

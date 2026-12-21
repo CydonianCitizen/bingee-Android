@@ -25,6 +25,7 @@ import androidx.lifecycle.lifecycleScope
 import com.cydoniancitizen.bingee.app.AppUpdateDialog
 import com.cydoniancitizen.bingee.app.AppUpdateViewModel
 import com.cydoniancitizen.bingee.app.BingeeApp
+import com.cydoniancitizen.bingee.app.IncompatibleDatabaseScreen
 import com.cydoniancitizen.bingee.core.designsystem.theme.BingeeTheme
 import com.cydoniancitizen.bingee.core.navigation.AppShortcut
 import com.cydoniancitizen.bingee.core.navigation.DetailRoute
@@ -66,7 +67,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val fontScalePercent by remember { fontSizePreferences.observeScalePercent() }
                 .collectAsStateWithLifecycle(initialValue = FontSizePreferences.DEFAULT_PERCENT)
-            val theme by appearancePreferences.observeTheme().collectAsStateWithLifecycle(
+            val theme by remember { appearancePreferences.observeTheme() }.collectAsStateWithLifecycle(
                 initialValue = AppTheme.SYSTEM_DEFAULT
             )
             val darkTheme = when (theme) {
@@ -87,25 +88,33 @@ class MainActivity : ComponentActivity() {
                 // Screens drawn outside a Scaffold, such as the startup check, otherwise fall back to black
                 // text on the window background, which is unreadable in the dark theme.
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    BingeeApp(
-                        pendingRoute = pendingRoute,
-                        onPendingRouteConsumed = {
-                            pendingRoute.value = null
-                            setIntent(Intent(this, MainActivity::class.java))
-                        }
-                    )
-                    val availableUpdate by appUpdateViewModel.availableUpdate.collectAsStateWithLifecycle()
-                    AppUpdateDialog(
-                        update = availableUpdate,
-                        onDismiss = appUpdateViewModel::dismissUpdate,
-                        onViewRelease = { url ->
-                            try {
-                                startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
-                            } catch (_: ActivityNotFoundException) {
-                                // The app remains usable if no browser is installed.
+                    val dbCompat = (application as? BingeeApplication)?.databaseCompatibility
+                    if (dbCompat != null && !dbCompat.isCompatible) {
+                        IncompatibleDatabaseScreen(
+                            foundVersion = dbCompat.foundVersion,
+                            expectedVersion = dbCompat.expectedVersion
+                        )
+                    } else {
+                        BingeeApp(
+                            pendingRoute = pendingRoute,
+                            onPendingRouteConsumed = {
+                                pendingRoute.value = null
+                                setIntent(Intent(this, MainActivity::class.java))
                             }
-                        }
-                    )
+                        )
+                        val availableUpdate by appUpdateViewModel.availableUpdate.collectAsStateWithLifecycle()
+                        AppUpdateDialog(
+                            update = availableUpdate,
+                            onDismiss = appUpdateViewModel::dismissUpdate,
+                            onViewRelease = { url ->
+                                try {
+                                    startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+                                } catch (_: ActivityNotFoundException) {
+                                    // The app remains usable if no browser is installed.
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }

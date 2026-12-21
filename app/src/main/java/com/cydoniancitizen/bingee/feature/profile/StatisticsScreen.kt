@@ -130,7 +130,6 @@ private val RADAR_BASE_HEIGHT = 260.dp
 private val RADAR_LABEL_MIN_WIDTH = 88.dp
 private val RADAR_LABEL_MAX_WIDTH = 112.dp
 private const val RADAR_LABEL_MAX_LINES = 3
-private const val RADAR_MAX_FONT_SCALE = 1.5f
 
 // Below this an axis is close to the centre line, so it needs no gutter on that side.
 private const val RADAR_MIN_AXIS_PROJECTION = 0.2f
@@ -250,7 +249,7 @@ internal fun StatisticsContent(
         contentPadding = PaddingValues(top = 12.dp, bottom = BingeeDimensions.screenPadding),
         verticalArrangement = Arrangement.spacedBy(28.dp)
     ) {
-        item {
+        item(key = "taste", contentType = "taste") {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     text = stringResource(R.string.statistics_taste),
@@ -274,7 +273,7 @@ internal fun StatisticsContent(
                 }
             }
         }
-        item {
+        item(key = "viewing", contentType = "viewing") {
             ViewingSection(
                 statistics = statistics,
                 selectedMonth = selectedMonth,
@@ -282,7 +281,7 @@ internal fun StatisticsContent(
                 onMonthSelected = onMonthSelected
             )
         }
-        item {
+        item(key = "genres", contentType = "genres") {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text(
                     text = stringResource(R.string.statistics_genres),
@@ -305,7 +304,7 @@ internal fun StatisticsContent(
                 }
             }
         }
-        item {
+        item(key = "ratings", contentType = "ratings") {
             RatingSection(
                 statistics = ratingStatistics,
                 selectedRating = effectiveSelectedRating,
@@ -316,7 +315,7 @@ internal fun StatisticsContent(
         }
         if (effectiveSelectedRating != null) {
             if (selectedMovies.isNotEmpty()) {
-                item {
+                item(key = "rating-movies", contentType = "rating-shelf") {
                     RatingShelf(
                         title = stringResource(R.string.statistics_rating_movies),
                         entries = selectedMovies,
@@ -325,7 +324,7 @@ internal fun StatisticsContent(
                 }
             }
             if (selectedSeries.isNotEmpty()) {
-                item {
+                item(key = "rating-series", contentType = "rating-shelf") {
                     RatingShelf(
                         title = stringResource(R.string.statistics_rating_series),
                         entries = selectedSeries,
@@ -566,13 +565,13 @@ private fun ViewingSection(
     )
     val monthly = statistics.monthlyViewing
     val fallbackYear = monthly.currentYear.takeIf { it > 0 } ?: monthly.selectedYear
-    val year = monthly.selectedYear.takeIf { it > 0 } ?: fallbackYear
+    val year = monthly.selectedYear.takeIf { it in monthly.availableYears || it > 0 } ?: fallbackYear
     val months = if (monthly.months.size == 12) {
         monthly.months
     } else {
         (1..12).map { month -> MonthlyViewingData(year = year, month = month) }
     }
-    val years = monthly.availableYears.ifEmpty { year.takeIf { it > 0 }?.let(::listOf).orEmpty() }
+    val years = monthly.availableYears.takeUnless { it.isEmpty() } ?: (year..year)
     val hasNoActivity = months.all { it.totalMinutes == 0L && !it.isIncomplete }
     val hasIncompleteActivity = months.any { it.isIncomplete }
 
@@ -586,7 +585,7 @@ private fun ViewingSection(
             statistics = statistics,
             durationLabels = durationLabels
         )
-        if (year > 0) {
+        if (year > 0 || year in monthly.availableYears) {
             Text(
                 text = stringResource(R.string.statistics_viewing_time),
                 style = MaterialTheme.typography.titleMedium,
@@ -630,26 +629,31 @@ private fun ViewingSummary(
     modifier: Modifier = Modifier
 ) {
     val unavailable = stringResource(R.string.statistics_watch_time_unavailable)
-    val total = if (statistics.isWatchTimeIncomplete) {
-        unavailable
-    } else {
-        formatViewingDuration(statistics.watchTimeMinutes, durationLabels)
-    }
-    val movieTime = if (statistics.movieWatchTimeIncomplete) {
-        unavailable
-    } else {
-        formatViewingDuration(statistics.movieWatchTimeMinutes, durationLabels)
-    }
-    val seriesTime = if (statistics.seriesWatchTimeIncomplete) {
-        unavailable
-    } else {
-        formatViewingDuration(statistics.seriesWatchTimeMinutes, durationLabels)
-    }
+    val partial = stringResource(R.string.statistics_watch_time_partial)
+    val total = formatViewingDuration(
+        totalMinutes = statistics.watchTimeMinutes,
+        isIncomplete = statistics.isWatchTimeIncomplete,
+        labels = durationLabels,
+        unavailableLabel = unavailable
+    )
+    val movieTime = formatViewingDuration(
+        totalMinutes = statistics.movieWatchTimeMinutes,
+        isIncomplete = statistics.movieWatchTimeIncomplete,
+        labels = durationLabels,
+        unavailableLabel = unavailable
+    )
+    val seriesTime = formatViewingDuration(
+        totalMinutes = statistics.seriesWatchTimeMinutes,
+        isIncomplete = statistics.seriesWatchTimeIncomplete,
+        labels = durationLabels,
+        unavailableLabel = unavailable
+    )
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             ViewingMetric(
-                value = total,
+                value = total.text,
                 label = stringResource(R.string.statistics_viewing_total),
+                note = if (total.isPartial) partial else null,
                 modifier = Modifier.weight(1f)
             )
             ViewingMetric(
@@ -674,9 +678,9 @@ private fun ViewingSummary(
             text = stringResource(
                 R.string.statistics_viewing_breakdown,
                 stringResource(R.string.statistics_movies_short),
-                movieTime,
+                movieTime.withPartialNote(partial),
                 stringResource(R.string.statistics_series_short),
-                seriesTime
+                seriesTime.withPartialNote(partial)
             ),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -685,8 +689,9 @@ private fun ViewingSummary(
 }
 
 @Composable
-private fun ViewingMetric(value: String, label: String, modifier: Modifier = Modifier) {
-    val metricDescription = stringResource(R.string.statistics_metric_accessibility, label, value)
+private fun ViewingMetric(value: String, label: String, modifier: Modifier = Modifier, note: String? = null) {
+    val metricValue = if (note != null) "$value ($note)" else value
+    val metricDescription = stringResource(R.string.statistics_metric_accessibility, label, metricValue)
     Column(
         modifier = modifier.semantics(mergeDescendants = true) {
             contentDescription = metricDescription
@@ -704,15 +709,22 @@ private fun ViewingMetric(value: String, label: String, modifier: Modifier = Mod
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        if (note != null) {
+            Text(
+                text = note,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
 @Composable
-private fun ViewingYearSelector(year: Int, years: List<Int>, onYearChanged: (Int) -> Unit) {
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = years.indexOf(year).coerceAtLeast(0))
+private fun ViewingYearSelector(year: Int, years: IntRange, onYearChanged: (Int) -> Unit) {
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = (years.last - year).coerceAtLeast(0))
     LaunchedEffect(year, years) {
-        val index = years.indexOf(year)
-        if (index >= 0 && listState.layoutInfo.visibleItemsInfo.none { it.key == year }) {
+        val index = years.last - year
+        if (year in years && listState.layoutInfo.visibleItemsInfo.none { it.key == year }) {
             listState.scrollToItem(index)
         }
     }
@@ -725,7 +737,8 @@ private fun ViewingYearSelector(year: Int, years: List<Int>, onYearChanged: (Int
             .semantics { contentDescription = description },
         horizontalArrangement = Arrangement.spacedBy(BingeeDimensions.elementSpacing)
     ) {
-        items(years, key = { it }) { option ->
+        items(count = years.last - years.first + 1, key = { years.last - it }) { index ->
+            val option = years.last - index
             FilterChip(
                 selected = option == year,
                 onClick = { onYearChanged(option) },
@@ -786,6 +799,14 @@ private fun ViewingMonthChart(
         R.string.statistics_viewing_chart_description,
         monthly.selectedYear
     )
+    val durationLabels = ViewingDurationLabels(
+        day = stringResource(R.string.statistics_duration_day_short),
+        hour = stringResource(R.string.statistics_duration_hour_short),
+        minute = stringResource(R.string.statistics_duration_minute_short)
+    )
+    val unavailable = stringResource(R.string.statistics_watch_time_unavailable)
+    val partial = stringResource(R.string.statistics_watch_time_partial)
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -794,13 +815,12 @@ private fun ViewingMonthChart(
             },
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth().height(156.dp)) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val slotWidth = chartSlotWidth(maxWidth, months.size)
             val scrollState = rememberScrollState()
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .fillMaxHeight()
                     .horizontalScroll(scrollState),
                 horizontalArrangement = Arrangement.spacedBy(CHART_SLOT_SPACING),
                 verticalAlignment = Alignment.Bottom
@@ -817,10 +837,11 @@ private fun ViewingMonthChart(
                             month.month > monthly.currentMonth,
                         movieColor = movieColor,
                         seriesColor = seriesColor,
+                        durationLabels = durationLabels,
+                        unavailableLabel = unavailable,
+                        partialLabel = partial,
                         onClick = { onMonthSelected(month.month) },
-                        modifier = Modifier
-                            .width(slotWidth)
-                            .height(156.dp)
+                        modifier = Modifier.width(slotWidth)
                     )
                 }
                 Spacer(Modifier.width(CHART_EDGE_PADDING))
@@ -839,30 +860,30 @@ private fun ViewingMonthBar(
     isFuture: Boolean,
     movieColor: Color,
     seriesColor: Color,
+    durationLabels: ViewingDurationLabels,
+    unavailableLabel: String,
+    partialLabel: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val durationLabels = ViewingDurationLabels(
-        day = stringResource(R.string.statistics_duration_day_short),
-        hour = stringResource(R.string.statistics_duration_hour_short),
-        minute = stringResource(R.string.statistics_duration_minute_short)
-    )
-    val unavailable = stringResource(R.string.statistics_watch_time_unavailable)
-    val movieValue = if (month.movieTimeIncomplete) {
-        unavailable
-    } else {
-        formatViewingDuration(month.movieMinutes, durationLabels)
-    }
-    val seriesValue = if (month.seriesTimeIncomplete) {
-        unavailable
-    } else {
-        formatViewingDuration(month.seriesMinutes, durationLabels)
-    }
-    val totalValue = if (month.isIncomplete) {
-        unavailable
-    } else {
-        formatViewingDuration(month.totalMinutes, durationLabels)
-    }
+    val movieValue = formatViewingDuration(
+        totalMinutes = month.movieMinutes,
+        isIncomplete = month.movieTimeIncomplete,
+        labels = durationLabels,
+        unavailableLabel = unavailableLabel
+    ).withPartialNote(partialLabel)
+    val seriesValue = formatViewingDuration(
+        totalMinutes = month.seriesMinutes,
+        isIncomplete = month.seriesTimeIncomplete,
+        labels = durationLabels,
+        unavailableLabel = unavailableLabel
+    ).withPartialNote(partialLabel)
+    val totalValue = formatViewingDuration(
+        totalMinutes = month.totalMinutes,
+        isIncomplete = month.isIncomplete,
+        labels = durationLabels,
+        unavailableLabel = unavailableLabel
+    ).withPartialNote(partialLabel)
     val description = stringResource(
         R.string.statistics_viewing_month_accessibility,
         fullMonthLabel,
@@ -940,21 +961,25 @@ private fun ViewingMonthBar(
 private fun ViewingMonthDetail(month: MonthlyViewingData, durationLabels: ViewingDurationLabels) {
     val fullMonths = stringArrayResource(R.array.statistics_months_full)
     val unavailable = stringResource(R.string.statistics_watch_time_unavailable)
-    val movieValue = if (month.movieTimeIncomplete) {
-        unavailable
-    } else {
-        formatViewingDuration(month.movieMinutes, durationLabels)
-    }
-    val seriesValue = if (month.seriesTimeIncomplete) {
-        unavailable
-    } else {
-        formatViewingDuration(month.seriesMinutes, durationLabels)
-    }
-    val totalValue = if (month.isIncomplete) {
-        unavailable
-    } else {
-        formatViewingDuration(month.totalMinutes, durationLabels)
-    }
+    val partial = stringResource(R.string.statistics_watch_time_partial)
+    val movieValue = formatViewingDuration(
+        totalMinutes = month.movieMinutes,
+        isIncomplete = month.movieTimeIncomplete,
+        labels = durationLabels,
+        unavailableLabel = unavailable
+    ).withPartialNote(partial)
+    val seriesValue = formatViewingDuration(
+        totalMinutes = month.seriesMinutes,
+        isIncomplete = month.seriesTimeIncomplete,
+        labels = durationLabels,
+        unavailableLabel = unavailable
+    ).withPartialNote(partial)
+    val totalValue = formatViewingDuration(
+        totalMinutes = month.totalMinutes,
+        isIncomplete = month.isIncomplete,
+        labels = durationLabels,
+        unavailableLabel = unavailable
+    ).withPartialNote(partial)
     val detailDescription = stringResource(
         R.string.statistics_viewing_month_detail_accessibility,
         fullMonths.getOrElse(month.month - 1) { "" },
@@ -1130,7 +1155,7 @@ private fun TasteRadarChart(
     // Labels are sp-sized, so the frame has to grow with the font scale or they collide with the web.
     // The chart's own width caps the extra height, including inside a narrower adaptive pane.
     val density = LocalDensity.current
-    val fontScale = density.fontScale.coerceIn(1f, RADAR_MAX_FONT_SCALE)
+    val fontScale = density.fontScale.coerceAtLeast(1f)
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val chartHeight = (RADAR_BASE_HEIGHT * fontScale).coerceAtMost(
             maxWidth.coerceAtLeast(RADAR_BASE_HEIGHT)

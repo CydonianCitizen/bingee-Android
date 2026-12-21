@@ -35,6 +35,22 @@ class WorkRequestConfigurationTest {
     }
 
     @Test
+    fun metadataBackfillRequestRequiresConnectivityExponentialBackoffNoForegroundAndHonorsDelay() {
+        val immediate = WorkManagerBackgroundWorkScheduler.metadataBackfillRequest().workSpec
+        assertEquals(NetworkType.CONNECTED, immediate.constraints.requiredNetworkType)
+        assertEquals(BackoffPolicy.EXPONENTIAL, immediate.backoffPolicy)
+        assertEquals(Duration.ofSeconds(30).toMillis(), immediate.backoffDelayDuration)
+        assertEquals(0L, immediate.initialDelay)
+        assertFalse(immediate.expedited)
+
+        val retryAfterDelay = Duration.ofHours(2)
+        val delayed = WorkManagerBackgroundWorkScheduler.metadataBackfillRequest(retryAfterDelay).workSpec
+        assertEquals(retryAfterDelay.toMillis(), delayed.initialDelay)
+        assertEquals(NetworkType.CONNECTED, delayed.constraints.requiredNetworkType)
+        assertFalse(delayed.expedited)
+    }
+
+    @Test
     fun uniqueWorkNamesAndPoliciesRemainStable() {
         assertEquals("calendar_refresh_periodic", WorkManagerBackgroundWorkScheduler.CALENDAR_REFRESH_PERIODIC)
         assertEquals("release_notification_periodic", WorkManagerBackgroundWorkScheduler.RELEASE_NOTIFICATION_PERIODIC)
@@ -42,5 +58,6 @@ class WorkRequestConfigurationTest {
             "release_notification_immediate",
             WorkManagerBackgroundWorkScheduler.RELEASE_NOTIFICATION_IMMEDIATE
         )
+        assertEquals("metadata_backfill", WorkManagerBackgroundWorkScheduler.METADATA_BACKFILL_WORK)
     }
 }

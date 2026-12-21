@@ -7,6 +7,7 @@ import com.cydoniancitizen.bingee.core.model.MovieWatchState
 import com.cydoniancitizen.bingee.core.model.tmdbIdOrNull
 import com.cydoniancitizen.bingee.core.result.AppError
 import com.cydoniancitizen.bingee.core.result.AppResult
+import com.cydoniancitizen.bingee.data.importexport.RestoreGeneration
 import com.cydoniancitizen.bingee.data.library.local.ProgressWriteOutcome
 import com.cydoniancitizen.bingee.data.library.local.WatchProgressDao
 import com.cydoniancitizen.bingee.data.toPersistenceError
@@ -27,7 +28,8 @@ import kotlinx.coroutines.flow.map
 internal class DefaultWatchProgressRepository @Inject constructor(
     private val dao: WatchProgressDao,
     private val clock: Clock,
-    private val dateSource: CalendarDateSource
+    private val dateSource: CalendarDateSource,
+    private val restoreGeneration: RestoreGeneration = RestoreGeneration()
 ) : WatchProgressRepository {
     override fun observeMovie(reference: ExternalMediaRef): Flow<AppResult<MovieWatchState>> {
         val normalized = reference.normalizedRefOrNull()
@@ -47,14 +49,13 @@ internal class DefaultWatchProgressRepository @Inject constructor(
             }
     }
 
-    override suspend fun markEpisodeWatched(episodeRef: ExternalMediaRef): AppResult<Unit> = episodeRef.write {
-        dao.markEpisodeWatched(
-            source = it.source,
-            externalId = it.externalId,
-            today = dateSource.currentDate(),
-            watchedAt = clock.instant()
-        )
-    }
+    override suspend fun markEpisodeWatched(episodeRef: ExternalMediaRef, undoToken: String?): AppResult<Boolean> =
+        episodeRef.writeChanged {
+            dao.markEpisodeWatched(it.source, it.externalId, dateSource.currentDate(), clock.instant(), undoToken)
+        }
+
+    override suspend fun undoEpisodeWatch(episodeRef: ExternalMediaRef, token: String): AppResult<Boolean> =
+        episodeRef.writeChanged { dao.undoEpisodeWatch(it.source, it.externalId, token) }
 
     override suspend fun markEpisodeUnwatched(episodeRef: ExternalMediaRef): AppResult<Unit> =
         episodeRef.write { dao.markEpisodeUnwatched(it.source, it.externalId) }
@@ -104,20 +105,34 @@ internal class DefaultWatchProgressRepository @Inject constructor(
 
     private suspend fun ExternalMediaRef.write(
         block: suspend (ExternalMediaRef) -> ProgressWriteOutcome
-    ): AppResult<Unit> {
-        val normalized = normalizedRefOrNull() ?: return AppResult.Failure(invalidReferenceError())
-        return try {
-            block(normalized).toResult()
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (throwable: Throwable) {
-            AppResult.Failure(throwable.toPersistenceError())
+    ): AppResult<Unit> = when (val result = writeChanged(block)) {
+        is AppResult.Success -> AppResult.Success(Unit)
+        is AppResult.Failure -> result
+    }
+
+    private suspend fun ExternalMediaRef.writeChanged(
+        block: suspend (ExternalMediaRef) -> ProgressWriteOutcome
+    ): AppResult<Boolean> {
+        return restoreGeneration.personalWrite {
+            val normalized = normalizedRefOrNull() ?: return AppResult.Failure(invalidReferenceError())
+            try {
+                val outcome = block(normalized)
+                if (outcome == ProgressWriteOutcome.SUCCESS) {
+                    restoreGeneration.recordPersonalMutation()
+                }
+                outcome.toResult()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (throwable: Throwable) {
+                AppResult.Failure(throwable.toPersistenceError())
+            }
         }
     }
 }
 
-private fun ProgressWriteOutcome.toResult(): AppResult<Unit> = when (this) {
-    ProgressWriteOutcome.SUCCESS -> AppResult.Success(Unit)
+private fun ProgressWriteOutcome.toResult(): AppResult<Boolean> = when (this) {
+    ProgressWriteOutcome.SUCCESS -> AppResult.Success(true)
+    ProgressWriteOutcome.UNCHANGED -> AppResult.Success(false)
     ProgressWriteOutcome.NOT_FOUND -> AppResult.Failure(AppError.MissingData)
     ProgressWriteOutcome.NOT_IN_LIBRARY -> AppResult.Failure(AppError.InvalidInput)
     ProgressWriteOutcome.NOT_TRACKABLE -> AppResult.Failure(AppError.NotTrackable)

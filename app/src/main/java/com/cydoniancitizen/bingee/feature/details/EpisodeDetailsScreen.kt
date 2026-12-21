@@ -40,7 +40,6 @@ import com.cydoniancitizen.bingee.core.designsystem.theme.BingeeDimensions
 import com.cydoniancitizen.bingee.core.model.EpisodeWatchState
 import com.cydoniancitizen.bingee.core.model.MediaType
 import com.cydoniancitizen.bingee.core.model.TrackedEpisode
-import com.cydoniancitizen.bingee.core.model.WatchedDateChoice
 import com.cydoniancitizen.bingee.core.ui.formatLocalized
 import com.cydoniancitizen.bingee.core.ui.toUiError
 import java.time.Instant
@@ -119,7 +118,7 @@ internal fun EpisodeDetailsContent(
             val watched = tracked.watchState as? EpisodeWatchState.Watched
             val hidden = state.series.hideSpoilers && watched == null
             val pending = episode.externalRef in state.series.pendingEpisodes ||
-                episode.seasonRef in state.series.pendingSeasons
+                episode.seasonNumber in state.series.pendingSeasons
             val locale = LocalConfiguration.current.locales[0]
             Text(
                 stringResource(
@@ -130,7 +129,7 @@ internal fun EpisodeDetailsContent(
                 style = MaterialTheme.typography.titleMedium
             )
             Text(
-                if (hidden) {
+                if (hidden || episode.title == null) {
                     stringResource(
                         R.string.detail_episode_title_hidden,
                         episode.episodeNumber
@@ -174,7 +173,11 @@ internal fun EpisodeDetailsContent(
                 )
             }
             if (watched != null) {
-                Text(stringResource(R.string.watched_date_label), style = MaterialTheme.typography.titleLarge)
+                Text(
+                    stringResource(R.string.watched_date_label),
+                    modifier = Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.titleLarge
+                )
                 Text(watched.watchedAt.atZone(state.zoneId).toLocalDate().formatLocalized(locale))
                 FilledTonalButton(onClick = { editingAt = watched.watchedAt.toString() }, enabled = !pending) {
                     Text(stringResource(R.string.watched_date_edit))
@@ -192,8 +195,7 @@ internal fun EpisodeDetailsContent(
                             )
                             editingAt = null
                         },
-                        onDismiss = { editingAt = null },
-                        initialChoice = WatchedDateChoice.CUSTOM_DATE
+                        onDismiss = { editingAt = null }
                     )
                 }
             }

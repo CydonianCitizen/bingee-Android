@@ -1,20 +1,25 @@
 package com.cydoniancitizen.bingee.feature.tvtimeimport
 
+import android.database.sqlite.SQLiteException
 import com.cydoniancitizen.bingee.core.model.MediaType
 import com.cydoniancitizen.bingee.data.imports.model.ImportSourceLocation
 import com.cydoniancitizen.bingee.data.imports.model.ImportedEpisodeHint
 import com.cydoniancitizen.bingee.data.imports.model.ImportedIdentityNamespace
 import com.cydoniancitizen.bingee.data.imports.model.ImportedMediaHint
 import com.cydoniancitizen.bingee.data.imports.model.ImportedSourceIdentity
+import com.cydoniancitizen.bingee.data.imports.model.ImportedUnsupportedFields
 import com.cydoniancitizen.bingee.data.imports.model.ImportedWatchRecord
 import com.cydoniancitizen.bingee.data.imports.tvtime.TvTimeEpisodeReview
+import com.cydoniancitizen.bingee.data.imports.tvtime.TvTimeImportPreview
 import com.cydoniancitizen.bingee.data.imports.tvtime.TvTimeMatchConfidence
 import com.cydoniancitizen.bingee.data.imports.tvtime.TvTimeMatchReason
 import com.cydoniancitizen.bingee.data.imports.tvtime.TvTimeMatchReport
 import com.cydoniancitizen.bingee.data.imports.tvtime.TvTimeMediaReview
 import com.cydoniancitizen.bingee.data.imports.tvtime.TvTimeReviewAction
 import java.util.concurrent.Executors
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -24,12 +29,58 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Test
 
 class TvTimeReviewUiStateTest {
+    @Test
+    fun previewStorageFailuresKeepReviewInputsAndAllowRetry() = runTest {
+        val report = report()
+        val state = MutableStateFlow(TvTimeImportUiState(matchReport = report))
+        repeat(2) {
+            state.value = state.value.copy(stage = TvTimeImportStage.PREPARING_PLAN, failure = null)
+            assertEquals(false, state.publishPreview { throw SQLiteException() })
+            assertEquals(TvTimeImportStage.REVIEW, state.value.stage)
+            assertEquals(TvTimeImportUiFailure.PREVIEW_STORAGE, state.value.failure)
+            assertNull(state.value.preview)
+            assertSame(report, state.value.matchReport)
+        }
+        val preview = TvTimeImportPreview(1, 0, 0, 0, 0, 0, 0, ImportedUnsupportedFields())
+        assertEquals(true, state.publishPreview { preview })
+        assertEquals(TvTimeImportStage.PREVIEW, state.value.stage)
+        assertSame(preview, state.value.preview)
+        assertNull(state.value.failure)
+    }
+
+    @Test
+    fun cancelledPreviewCannotPublishLateSuccessOrFailureOverNewPreview() = runTest {
+        val preview = TvTimeImportPreview(1, 0, 0, 0, 0, 0, 0, ImportedUnsupportedFields())
+        for (fail in listOf(false, true)) {
+            val state = MutableStateFlow(TvTimeImportUiState(stage = TvTimeImportStage.PREPARING_PLAN))
+            val started = CompletableDeferred<Unit>()
+            val finish = CompletableDeferred<Unit>()
+            val old = launch {
+                state.publishPreview {
+                    started.complete(Unit)
+                    withContext(NonCancellable) { finish.await() }
+                    if (fail) throw SQLiteException()
+                    preview.copy(newLibraryCount = 99)
+                }
+            }
+            started.await()
+            old.cancel()
+            state.publishPreview { preview }
+            finish.complete(Unit)
+            old.join()
+            assertSame(preview, state.value.preview)
+            assertEquals(TvTimeImportStage.PREVIEW, state.value.stage)
+            assertNull(state.value.failure)
+        }
+    }
+
     @Test
     fun largeReviewIsNotDerivedByStateConstructionAndRunsOnComputeDispatcher() = runTest {
         val review = report().episodes.first()

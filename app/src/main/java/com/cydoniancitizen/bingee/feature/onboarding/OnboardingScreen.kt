@@ -3,6 +3,7 @@ package com.cydoniancitizen.bingee.feature.onboarding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -50,6 +51,7 @@ internal fun OnboardingScreen(
         modifier =
         modifier
             .fillMaxSize()
+            .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(BingeeDimensions.screenPadding),
         verticalArrangement = Arrangement.spacedBy(BingeeDimensions.contentSpacing)
@@ -72,9 +74,10 @@ internal fun OnboardingScreen(
             Button(onClick = onConfigured) {
                 Text(stringResource(R.string.onboarding_continue_configured))
             }
-        }
-        TextButton(onClick = onContinueOffline, enabled = !state.isSubmitting) {
-            Text(stringResource(R.string.onboarding_continue_offline))
+        } else {
+            TextButton(onClick = onContinueOffline, enabled = !state.isSubmitting) {
+                Text(stringResource(R.string.onboarding_continue_offline))
+            }
         }
     }
 }

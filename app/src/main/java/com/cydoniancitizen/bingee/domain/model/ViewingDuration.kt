@@ -2,6 +2,10 @@ package com.cydoniancitizen.bingee.domain.model
 
 data class ViewingDurationLabels(val day: String, val hour: String, val minute: String)
 
+data class FormattedViewingDuration(val text: String, val isPartial: Boolean) {
+    fun withPartialNote(partialLabel: String): String = if (isPartial) "$text ($partialLabel)" else text
+}
+
 fun formatViewingDuration(totalMinutes: Long, labels: ViewingDurationLabels): String {
     require(totalMinutes >= 0) { "Viewing duration must not be negative" }
     val days = totalMinutes / 1_440
@@ -12,4 +16,18 @@ fun formatViewingDuration(totalMinutes: Long, labels: ViewingDurationLabels): St
         if (hours > 0) add("$hours${labels.hour}")
         if (minutes > 0 || isEmpty()) add("$minutes${labels.minute}")
     }.joinToString(" ")
+}
+
+fun formatViewingDuration(
+    totalMinutes: Long,
+    isIncomplete: Boolean,
+    labels: ViewingDurationLabels,
+    unavailableLabel: String
+): FormattedViewingDuration {
+    require(totalMinutes >= 0) { "Viewing duration must not be negative" }
+    return when {
+        isIncomplete && totalMinutes == 0L -> FormattedViewingDuration(unavailableLabel, isPartial = false)
+        isIncomplete -> FormattedViewingDuration(formatViewingDuration(totalMinutes, labels), isPartial = true)
+        else -> FormattedViewingDuration(formatViewingDuration(totalMinutes, labels), isPartial = false)
+    }
 }

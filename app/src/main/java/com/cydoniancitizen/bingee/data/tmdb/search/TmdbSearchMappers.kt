@@ -7,8 +7,10 @@ import com.cydoniancitizen.bingee.core.model.MediaSearchResult
 import com.cydoniancitizen.bingee.core.model.MediaSource
 import com.cydoniancitizen.bingee.core.model.MediaType
 import com.cydoniancitizen.bingee.data.tmdb.TmdbImageUrlResolver
-import java.time.LocalDate
-import java.time.format.DateTimeParseException
+import com.cydoniancitizen.bingee.data.tmdb.distinctOriginalTitle
+import com.cydoniancitizen.bingee.data.tmdb.normalizedOptional
+import com.cydoniancitizen.bingee.data.tmdb.parseTmdbDate
+import com.cydoniancitizen.bingee.data.tmdb.preferredTmdbTitle
 
 internal object TmdbMovieSearchMapper {
     fun map(response: TmdbMovieSearchResponseDto, requestedPage: Int): MediaSearchPage = page(
@@ -21,14 +23,14 @@ internal object TmdbMovieSearchMapper {
 
     fun mapResult(dto: TmdbMovieSearchResultDto): MediaSearchResult? {
         val id = dto.id?.takeIf { it > 0 } ?: return null
-        val title = preferredTitle(dto.title, dto.originalTitle) ?: return null
+        val title = preferredTmdbTitle(dto.title, dto.originalTitle) ?: return null
         return MediaSearchResult(
             externalRef = ExternalMediaRef(MediaSource.TMDB, id.toString()),
             mediaType = MediaType.MOVIE,
             title = title,
-            originalTitle = distinctOriginal(title, dto.originalTitle),
+            originalTitle = distinctOriginalTitle(title, dto.originalTitle),
             posterUrl = TmdbImageUrlResolver.listPoster(dto.posterPath),
-            releaseDate = parseDate(dto.releaseDate),
+            releaseDate = parseTmdbDate(dto.releaseDate),
             overview = dto.overview.normalizedOptional()
         )
     }
@@ -45,14 +47,14 @@ internal object TmdbTvSearchMapper {
 
     fun mapResult(dto: TmdbTvSearchResultDto): MediaSearchResult? {
         val id = dto.id?.takeIf { it > 0 } ?: return null
-        val title = preferredTitle(dto.name, dto.originalName) ?: return null
+        val title = preferredTmdbTitle(dto.name, dto.originalName) ?: return null
         return MediaSearchResult(
             externalRef = ExternalMediaRef(MediaSource.TMDB, id.toString()),
             mediaType = MediaType.SERIES,
             title = title,
-            originalTitle = distinctOriginal(title, dto.originalName),
+            originalTitle = distinctOriginalTitle(title, dto.originalName),
             posterUrl = TmdbImageUrlResolver.listPoster(dto.posterPath),
-            releaseDate = parseDate(dto.firstAirDate),
+            releaseDate = parseTmdbDate(dto.firstAirDate),
             overview = dto.overview.normalizedOptional()
         )
     }
@@ -75,21 +77,4 @@ private fun page(
         totalPages = totalPages,
         totalResults = providerTotalResults?.coerceAtLeast(0) ?: results.size
     )
-}
-
-private fun preferredTitle(localized: String?, original: String?): String? =
-    localized.normalizedOptional() ?: original.normalizedOptional()
-
-private fun distinctOriginal(title: String, original: String?): String? =
-    original.normalizedOptional()?.takeUnless { it.equals(title, ignoreCase = true) }
-
-private fun String?.normalizedOptional(): String? = this?.trim()?.takeIf(String::isNotEmpty)
-
-private fun parseDate(value: String?): LocalDate? {
-    val normalized = value.normalizedOptional() ?: return null
-    return try {
-        LocalDate.parse(normalized)
-    } catch (_: DateTimeParseException) {
-        null
-    }
 }

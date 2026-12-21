@@ -1,6 +1,5 @@
 package com.cydoniancitizen.bingee.data.featured
 
-import com.cydoniancitizen.bingee.core.model.MediaSearchResult
 import com.cydoniancitizen.bingee.core.result.AppResult
 import com.cydoniancitizen.bingee.data.credential.TmdbCredentialStore
 import com.cydoniancitizen.bingee.data.tmdb.executeTmdbRequest

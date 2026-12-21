@@ -195,6 +195,19 @@ class BackupJsonCodecTest {
     }
 
     @Test
+    fun deeplyNestedPreferencesAndWrongFormatEarlyRejectSafely() {
+        val nested = "[".repeat(100) + "]".repeat(100)
+        val nestedJson =
+            """{"formatId":"bingee-backup","schemaVersion":3,"exportedAt":"2026-01-01T00:00:00Z","data":{"preferences":$nested}}"""
+        val nestedResult = BackupJsonCodec.parse(nestedJson.toByteArray(Charsets.UTF_8)) as BackupParseResult.Failure
+        assertEquals(BackupFailureKind.TOO_LARGE, nestedResult.failure.kind)
+
+        val wrongFormat = """{"formatId":"other","data":{"preferences":$nested}}"""
+        val wrongResult = BackupJsonCodec.parse(wrongFormat.toByteArray(Charsets.UTF_8)) as BackupParseResult.Failure
+        assertEquals(BackupFailureKind.WRONG_FORMAT, wrongResult.failure.kind)
+    }
+
+    @Test
     fun productionPayloadMatchesCanonicalV3SchemaAndParser() {
         val encoded = BackupJsonCodec.encode(fullDocument())
         val payload = JsonParser.parseString(encoded.toString(Charsets.UTF_8))
@@ -414,7 +427,7 @@ class BackupJsonCodecTest {
     }
 
     @Test
-    fun roundTripsAtSeasonAndEpisodeCountLimits() {
+    fun roundTripsAtSeasonCountLimit() {
         val base = fullDocument()
         val seriesRef = BackupRef(MediaSource.TMDB, "11")
         val series = BackupMedia(
@@ -454,48 +467,13 @@ class BackupJsonCodecTest {
         val seasonsResult = BackupJsonCodec.parse(BackupJsonCodec.encode(seasonDocument))
         assertTrue(seasonsResult is BackupParseResult.Success)
         assertEquals(seasonDocument, (seasonsResult as BackupParseResult.Success).document)
-
-        val seasonRef = BackupRef(MediaSource.TMDB, "20")
-        val episodes = List(BackupLimits.MAX_EPISODES) { index ->
-            BackupEpisode(
-                seasonRef,
-                BackupRef(MediaSource.TMDB, (index + 1_000).toString()),
-                index + 1,
-                "Episode",
-                null,
-                null,
-                null,
-                null
-            )
-        }
-        val episodeDocument = seasonDocument.copy(
-            data = seasonDocument.data.copy(
-                seasons = listOf(
-                    BackupSeason(seriesRef, seasonRef, 1, null, null, null, null, episodes.size)
-                ),
-                episodes = episodes
-            )
-        )
-        val episodesResult = BackupJsonCodec.parse(BackupJsonCodec.encode(episodeDocument))
-        assertTrue(episodesResult is BackupParseResult.Success)
-        assertEquals(episodeDocument, (episodesResult as BackupParseResult.Success).document)
-
-        val overLimit = episodeDocument.copy(
-            data = episodeDocument.data.copy(episodes = List(BackupLimits.MAX_EPISODES + 1) { episodes.first() })
-        )
-        try {
-            BackupJsonCodec.encode(overLimit)
-            throw AssertionError("Expected episode-count export rejection")
-        } catch (failure: BackupExportFailure) {
-            assertEquals(BackupFailureKind.EXPORT_TOO_LARGE, failure.kind)
-        }
     }
 
     @Test
-    fun legacyV1AndV2StillAcceptEpisodeCountsAboveTheV3Ceiling() {
-        val count = BackupLimits.MAX_EPISODES + 1
+    fun legacyV1AndV2WithMoreThan100000EpisodesCanBeReexportedAndRestoredAsV3() {
+        val count = 100_001
         for (version in BACKUP_SCHEMA_VERSION_V1..BACKUP_SCHEMA_VERSION_V2) {
-            val legacyBytes = buildString(count * 160 + 1_024) {
+            val legacyBytes = buildString(count * 250 + 1_024) {
                 append("{\"formatId\":\"$BACKUP_FORMAT_ID\",\"schemaVersion\":$version,")
                 append("\"exportedAt\":\"2020-01-01T00:00:00Z\",\"data\":{\"media\":[")
                 append("{\"primaryRef\":{\"source\":\"TMDB\",\"externalId\":\"10\"},")
@@ -510,40 +488,76 @@ class BackupJsonCodecTest {
                     append("\"externalRef\":{\"source\":\"TMDB\",\"externalId\":\"${index + 1_000}\"},")
                     append("\"episodeNumber\":${index + 1},\"title\":\"Episode\"}")
                 }
-                append("],\"library\":[],\"movieProgress\":[],")
-                append("\"episodeProgress\":[],\"ratings\":[],\"preferences\":{")
+                append("],\"library\":[{\"mediaRef\":{\"source\":\"TMDB\",\"externalId\":\"10\"},")
+                append("\"addedAt\":\"2019-01-01T00:00:00Z\",\"mediaType\":\"SERIES\"}],\"movieProgress\":[],")
+                append("\"episodeProgress\":[")
+                repeat(count) { index ->
+                    if (index > 0) append(',')
+                    val watchedAt = if (index == count - 1) "2019-12-31T12:34:56.123Z" else "2019-01-02T00:00:00Z"
+                    append("{\"episodeRef\":{\"source\":\"TMDB\",\"externalId\":\"${index + 1_000}\"},")
+                    append("\"watchedAt\":\"$watchedAt\"}")
+                }
+                append("],\"ratings\":[],\"preferences\":{")
                 append("\"notificationLeadDays\":1,\"notifyMovieReleases\":true,")
                 append("\"notifySeasonPremieres\":true,\"notifyEpisodeAirings\":true}}}")
             }.toByteArray()
 
             val result = BackupJsonCodec.parse(legacyBytes)
-            assertTrue("Backup v$version should retain its legacy episode cap", result is BackupParseResult.Success)
+            assertTrue("Backup v$version should retain its episode cap", result is BackupParseResult.Success)
             val document = (result as BackupParseResult.Success).document
             assertEquals(count, document.data.episodes.size)
+            assertEquals(count, document.data.episodeProgress.size)
             assertTrue(
-                "Backup v$version must remain restorable above the v3 count ceiling",
+                "Backup v$version must remain restorable above 100,000 episodes",
                 BackupValidator.validate(document, validationDate, validationNow) is BackupValidationResult.Success
+            )
+
+            val v3 = document.copy(schemaVersion = BACKUP_SCHEMA_VERSION)
+            val bytes = BackupJsonCodec.encode(v3)
+            assertTrue(bytes.size <= MAX_BACKUP_BYTES)
+            val reexported = (BackupJsonCodec.parse(bytes) as BackupParseResult.Success).document
+            assertEquals(v3, reexported)
+            assertTrue(
+                BackupValidator.validate(reexported, validationDate, validationNow) is BackupValidationResult.Success
             )
         }
     }
 
     @Test
-    fun v3ParserRejectsEpisodeCountsAboveItsConfiguredCeiling() {
-        val count = BackupLimits.MAX_EPISODES + 1
-        val bytes = buildString(count * 5 + 256) {
-            append("{\"formatId\":\"$BACKUP_FORMAT_ID\",\"schemaVersion\":$BACKUP_SCHEMA_VERSION,")
-            append("\"exportedAt\":\"2020-01-01T00:00:00Z\",\"data\":{\"media\":[],")
-            append("\"seasons\":[],\"episodes\":[")
-            repeat(count) { index ->
-                if (index > 0) append(',')
-                append("null")
+    fun v3RejectsEitherEpisodeListAbove500000Records() {
+        val count = 500_001
+        val base = tmdbIdentityDocument()
+        val oversizedLists = listOf(
+            base.data.copy(episodes = List(count) { base.data.episodes.first() }),
+            base.data.copy(episodeProgress = List(count) { base.data.episodeProgress.first() })
+        )
+        for (data in oversizedLists) {
+            val document = base.copy(data = data)
+            try {
+                BackupJsonCodec.encode(document)
+                throw AssertionError("Expected episode-count export rejection")
+            } catch (failure: BackupExportFailure) {
+                assertEquals(BackupFailureKind.EXPORT_TOO_LARGE, failure.kind)
             }
-            append("""]}}""")
-        }.toByteArray()
+            val validation = BackupValidator.validate(document, validationDate, validationNow)
+            assertEquals(BackupFailureKind.TOO_LARGE, (validation as BackupValidationResult.Failure).failure.kind)
+        }
 
-        val result = BackupJsonCodec.parse(bytes)
-        assertTrue(result is BackupParseResult.Failure)
-        assertEquals(BackupFailureKind.TOO_LARGE, (result as BackupParseResult.Failure).failure.kind)
+        for (field in listOf("episodes", "episodeProgress")) {
+            val bytes = buildString(count * 5 + 256) {
+                append("{\"formatId\":\"$BACKUP_FORMAT_ID\",\"schemaVersion\":$BACKUP_SCHEMA_VERSION,")
+                append("\"exportedAt\":\"2020-01-01T00:00:00Z\",\"data\":{\"media\":[],\"seasons\":[],")
+                if (field == "episodeProgress") append("\"episodes\":[],\"library\":[],\"movieProgress\":[],")
+                append("\"$field\":[")
+                repeat(count) { index ->
+                    if (index > 0) append(',')
+                    append("null")
+                }
+                append("]}}")
+            }.toByteArray()
+            val result = BackupJsonCodec.parse(bytes)
+            assertEquals(BackupFailureKind.TOO_LARGE, (result as BackupParseResult.Failure).failure.kind)
+        }
     }
 
     @Test
@@ -779,6 +793,50 @@ class BackupJsonCodecTest {
             BackupFailureKind.TOO_LARGE,
             (BackupJsonCodec.parse(ByteArray(MAX_BACKUP_BYTES + 1)) as BackupParseResult.Failure).failure.kind
         )
+    }
+
+    @Test
+    fun readsDataBeforeVersionAndIgnoresUnknownFields() {
+        val original = fullDocument()
+        for (version in 1..BACKUP_SCHEMA_VERSION) {
+            val canonical = BackupJsonCodec.encode(original.copy(schemaVersion = version))
+            val source = JsonParser.parseString(canonical.toString(Charsets.UTF_8)).asJsonObject
+            val data = JsonObject().apply {
+                add("futureCollection", JsonParser.parseString("[{\"future\":true}]"))
+                source.getAsJsonObject("data").entrySet().reversed().forEach { (name, value) -> add(name, value) }
+            }
+            val reordered = JsonObject().apply {
+                add("data", data)
+                addProperty("futureFlag", true)
+                add("exportedAt", source["exportedAt"])
+                add("schemaVersion", source["schemaVersion"])
+                add("formatId", source["formatId"])
+            }
+
+            val expected = BackupJsonCodec.parse(canonical) as BackupParseResult.Success
+            assertEquals(expected, BackupJsonCodec.parse(reordered.toString().byteInputStream()))
+        }
+    }
+
+    @Test
+    fun streamReadsAtMostOneBytePastLimitAndLeavesInputOpen() {
+        val encoded = BackupJsonCodec.encode(fullDocument())
+        val input = object : java.io.ByteArrayInputStream(encoded + ByteArray(1024) { ' '.code.toByte() }) {
+            override fun close() = error("The caller owns the stream")
+        }
+
+        assertTrue(BackupJsonCodec.parse(encoded.inputStream(), encoded.size) is BackupParseResult.Success)
+        val result = BackupJsonCodec.parse(input, encoded.size) as BackupParseResult.Failure
+        assertEquals(BackupFailureKind.TOO_LARGE, result.failure.kind)
+        assertEquals(1023, input.available())
+    }
+
+    @Test
+    fun rejectsTrailingJsonFromEitherInput() {
+        val input = BackupJsonCodec.encode(fullDocument()) + " {}".toByteArray()
+        for (result in listOf(BackupJsonCodec.parse(input), BackupJsonCodec.parse(input.inputStream()))) {
+            assertEquals(BackupFailureKind.MALFORMED_JSON, (result as BackupParseResult.Failure).failure.kind)
+        }
     }
 
     @Test

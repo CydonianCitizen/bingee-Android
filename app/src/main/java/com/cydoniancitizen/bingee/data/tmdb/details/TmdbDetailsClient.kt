@@ -1,14 +1,15 @@
 package com.cydoniancitizen.bingee.data.tmdb.details
 
 import com.cydoniancitizen.bingee.core.model.MediaDetails
-import com.cydoniancitizen.bingee.core.model.MediaSearchQuery
 import com.cydoniancitizen.bingee.core.model.MediaType
 import com.cydoniancitizen.bingee.core.model.Season
 import com.cydoniancitizen.bingee.core.result.AppError
 import com.cydoniancitizen.bingee.core.result.AppResult
 import com.cydoniancitizen.bingee.data.credential.TmdbCredentialStore
+import com.cydoniancitizen.bingee.data.tmdb.TmdbRateLimitTracker
 import com.cydoniancitizen.bingee.data.tmdb.executeTmdbRequest
 import com.cydoniancitizen.bingee.data.tmdb.series.TmdbSeasonSummaryMapper
+import java.time.Clock
 import javax.inject.Inject
 
 /** [language] is the TMDB language tag the text was requested in; null when unknown. */
@@ -25,7 +26,8 @@ internal interface TmdbDetailsRemoteDataSource {
 internal class TmdbDetailsClient @Inject constructor(
     private val credentialStore: TmdbCredentialStore,
     private val service: TmdbDetailsService,
-    private val appearancePreferences: com.cydoniancitizen.bingee.data.settings.AppearancePreferences
+    private val appearancePreferences: com.cydoniancitizen.bingee.data.settings.AppearancePreferences,
+    private val rateLimitTracker: TmdbRateLimitTracker = TmdbRateLimitTracker(Clock.systemUTC())
 ) : TmdbDetailsRemoteDataSource {
     override suspend fun load(tmdbId: Long, mediaType: MediaType): AppResult<TmdbMediaDetailsPayload> {
         if (tmdbId <= 0) return AppResult.Failure(AppError.InvalidInput)
@@ -40,6 +42,7 @@ internal class TmdbDetailsClient @Inject constructor(
                 request = {
                     service.movieDetails(authorization, tmdbId, language)
                 },
+                rateLimitTracker = rateLimitTracker,
                 transform = {
                     TmdbMediaDetailsPayload(requireNotNull(TmdbMovieDetailsMapper.map(it)), language = language)
                 }
@@ -48,6 +51,7 @@ internal class TmdbDetailsClient @Inject constructor(
                 request = {
                     service.tvDetails(authorization, tmdbId, language)
                 },
+                rateLimitTracker = rateLimitTracker,
                 transform = {
                     val details = requireNotNull(TmdbTvDetailsMapper.map(it))
                     TmdbMediaDetailsPayload(

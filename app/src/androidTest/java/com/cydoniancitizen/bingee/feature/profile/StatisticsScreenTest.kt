@@ -170,9 +170,12 @@ class StatisticsScreenTest {
                 val node = composeRule.onNode(scopeSelector(label)).fetchSemanticsNode()
                 val touchBounds = node.touchBoundsInRoot
                 val minimumSize = with(node.layoutInfo.density) { 48.dp.toPx() }
+                // Account for sub-pixel IEEE-754 rounding (e.g. 78.59999f vs 48 * 1.6375f = 78.6f).
+                val roundingEpsilonPx = 0.01f
                 assertTrue(
                     "$label touch target is ${touchBounds.width} × ${touchBounds.height} px at ${node.layoutInfo.density}",
-                    touchBounds.width >= minimumSize && touchBounds.height >= minimumSize
+                    touchBounds.width + roundingEpsilonPx >= minimumSize &&
+                        touchBounds.height + roundingEpsilonPx >= minimumSize
                 )
             }
         }
@@ -370,7 +373,7 @@ class StatisticsScreenTest {
                                         currentYear = 2026,
                                         currentMonth = 8,
                                         selectedYear = year,
-                                        availableYears = (1980..2026).toList().asReversed(),
+                                        availableYears = 1980..2026,
                                         months = (1..12).map { MonthlyViewingData(year = year, month = it) }
                                     )
                                 ),
@@ -435,7 +438,8 @@ class StatisticsScreenTest {
         val genres = mutableStateOf(radarGenres())
         composeRule.setContent {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(600.dp, 900.dp))) {
-                DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(1.5f)) {
+                // Keep 24 dp gutters and both container widths on exact pixel boundaries.
+                CompositionLocalProvider(LocalDensity provides Density(1f, 1.5f)) {
                     BingeeTheme(darkTheme = true) {
                         Surface(color = MaterialTheme.colorScheme.background) {
                             Box {
@@ -692,7 +696,7 @@ class StatisticsScreenTest {
                 currentYear = 2026,
                 currentMonth = 8,
                 selectedYear = 2026,
-                availableYears = listOf(2026, 2025),
+                availableYears = 2025..2026,
                 months = months
             )
         )
@@ -781,7 +785,7 @@ class StatisticsScreenTest {
                 currentYear = 2026,
                 currentMonth = 12,
                 selectedYear = 2026,
-                availableYears = listOf(2026),
+                availableYears = 2026..2026,
                 months = months
             )
         )
@@ -1095,6 +1099,117 @@ class StatisticsScreenTest {
                 )
             )
         ).assertIsNotEnabled()
+    }
+
+    @Test
+    fun watchTimeShowsPartialTotalUnavailableAndProgressiveUpdates() {
+        val unavailable = context.getString(R.string.statistics_watch_time_unavailable)
+        val partial = context.getString(R.string.statistics_watch_time_partial)
+        val day = context.getString(R.string.statistics_duration_day_short)
+        val hour = context.getString(R.string.statistics_duration_hour_short)
+        val minute = context.getString(R.string.statistics_duration_minute_short)
+        val expectedKnown = "13$day 1$hour 9$minute"
+
+        var stats by mutableStateOf(
+            WatchedStatistics(
+                moviesWatchedCount = 2,
+                movieWatchTimeMinutes = 0L,
+                movieWatchTimeIncomplete = true,
+                monthlyViewing = MonthlyViewingStatistics(
+                    currentYear = 2026,
+                    currentMonth = 12,
+                    selectedYear = 2026,
+                    availableYears = 2026..2026,
+                    months = (1..12).map { month ->
+                        MonthlyViewingData(
+                            year = 2026,
+                            month = month,
+                            movieMinutes = 0L,
+                            movieTimeIncomplete = month == 12
+                        )
+                    }
+                )
+            )
+        )
+
+        composeRule.setContent {
+            BingeeTheme {
+                Surface {
+                    StatisticsContent(
+                        statistics = stats,
+                        tasteStatistics = TasteStatistics(),
+                        onScopeChanged = {},
+                        selectedMonth = 12
+                    )
+                }
+            }
+        }
+
+        // Absent coverage: watched content exists, zero known minutes -> Unavailable without partial note.
+        composeRule.onNode(
+            hasContentDescription(
+                context.getString(
+                    R.string.statistics_metric_accessibility,
+                    context.getString(R.string.statistics_viewing_total),
+                    unavailable
+                )
+            )
+        ).assertIsDisplayed()
+        composeRule.onAllNodes(hasText(partial)).assertCountEquals(0)
+
+        // Progressive update -> partial coverage (18,789 known minutes out of 155 movies).
+        composeRule.runOnIdle {
+            stats = stats.copy(
+                moviesWatchedCount = 155,
+                movieWatchTimeMinutes = 18_789L,
+                movieWatchTimeIncomplete = true,
+                monthlyViewing = stats.monthlyViewing.copy(
+                    months = stats.monthlyViewing.months.map { data ->
+                        if (data.month == 12) data.copy(movieMinutes = 120L, movieTimeIncomplete = true) else data
+                    }
+                )
+            )
+        }
+        composeRule.onNode(
+            hasContentDescription(
+                context.getString(
+                    R.string.statistics_metric_accessibility,
+                    context.getString(R.string.statistics_viewing_total),
+                    "$expectedKnown ($partial)"
+                )
+            )
+        ).assertIsDisplayed()
+        composeRule.onNodeWithText(
+            context.getString(
+                R.string.statistics_viewing_breakdown,
+                context.getString(R.string.statistics_movies_short),
+                "$expectedKnown ($partial)",
+                context.getString(R.string.statistics_series_short),
+                "0$minute"
+            )
+        ).assertIsDisplayed()
+
+        // Progressive update -> complete coverage: partial note disappears.
+        composeRule.runOnIdle {
+            stats = stats.copy(
+                movieWatchTimeIncomplete = false,
+                monthlyViewing = stats.monthlyViewing.copy(
+                    months = stats.monthlyViewing.months.map { data ->
+                        if (data.month == 12) data.copy(movieMinutes = 120L, movieTimeIncomplete = false) else data
+                    }
+                )
+            )
+        }
+        composeRule.onNode(
+            hasContentDescription(
+                context.getString(
+                    R.string.statistics_metric_accessibility,
+                    context.getString(R.string.statistics_viewing_total),
+                    expectedKnown
+                )
+            )
+        ).assertIsDisplayed()
+        composeRule.onAllNodes(hasText(partial)).assertCountEquals(0)
     }
 
     /** The scope control is the only "All / Movies / Series" node carrying a selected state. */

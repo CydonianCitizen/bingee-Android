@@ -94,10 +94,10 @@ internal sealed interface DetailRatingState {
 
 internal data class SeriesDetailUiState(
     val content: SeriesContentState = SeriesContentState.NotApplicable,
-    val expandedSeasons: Set<ExternalMediaRef> = emptySet(),
-    val seasonLoads: Map<ExternalMediaRef, SeasonLoadState> = emptyMap(),
+    val expandedSeasons: Set<Int> = emptySet(),
+    val seasonLoads: Map<Int, SeasonLoadState> = emptyMap(),
     val pendingEpisodes: Set<ExternalMediaRef> = emptySet(),
-    val pendingSeasons: Set<ExternalMediaRef> = emptySet(),
+    val pendingSeasons: Set<Int> = emptySet(),
     /** The episode just marked watched while earlier ones may still be unwatched; drives the catch-up prompt. */
     val previousEpisodesPrompt: Episode? = null,
     /** Unwatched episodes blur their still and drop their title. */
@@ -170,7 +170,7 @@ internal class MediaDetailsViewModel @Inject constructor(
     private var seasonSummaryBootstrapStarted = false
     private var refreshJob: Job? = null
     private var membershipJob: Job? = null
-    private val seasonRefreshJobs = mutableMapOf<ExternalMediaRef, Job>()
+    private val seasonRefreshJobs = mutableMapOf<Int, Job>()
 
     init {
         viewModelScope.launch {
@@ -265,15 +265,15 @@ internal class MediaDetailsViewModel @Inject constructor(
     }
 
     fun toggleSeasonExpanded(season: CachedSeason) {
-        val ref = season.season.externalRef
-        val expanded = ref in mutableUiState.value.series.expandedSeasons
+        val number = season.season.seasonNumber
+        val expanded = number in mutableUiState.value.series.expandedSeasons
         mutableUiState.update {
             it.copy(
                 series = it.series.copy(
                     expandedSeasons = if (expanded) {
-                        it.series.expandedSeasons - ref
+                        it.series.expandedSeasons - number
                     } else {
-                        it.series.expandedSeasons + ref
+                        it.series.expandedSeasons + number
                     }
                 )
             )
@@ -311,7 +311,7 @@ internal class MediaDetailsViewModel @Inject constructor(
                         pendingEpisodes = it.series.pendingEpisodes - ref,
                         previousEpisodesPrompt = prompt ?: it.series.previousEpisodesPrompt
                     ),
-                    progressError = (result as? AppResult.Failure)?.error
+                    progressError = (result as? AppResult.Failure)?.error ?: it.progressError
                 )
             }
         }
@@ -336,7 +336,7 @@ internal class MediaDetailsViewModel @Inject constructor(
             mutableUiState.update {
                 it.copy(
                     series = it.series.copy(pendingEpisodes = it.series.pendingEpisodes - ref),
-                    progressError = (result as? AppResult.Failure)?.error
+                    progressError = (result as? AppResult.Failure)?.error ?: it.progressError
                 )
             }
         }
@@ -382,11 +382,12 @@ internal class MediaDetailsViewModel @Inject constructor(
     }
 
     fun toggleSeasonWatched(season: CachedSeason) {
-        val ref = season.season.externalRef
-        if (ref in mutableUiState.value.series.pendingSeasons) return
+        val ref = season.season.externalRef ?: return
+        val number = season.season.seasonNumber
+        if (number in mutableUiState.value.series.pendingSeasons) return
         mutableUiState.update {
             it.copy(
-                series = it.series.copy(pendingSeasons = it.series.pendingSeasons + ref),
+                series = it.series.copy(pendingSeasons = it.series.pendingSeasons + number),
                 progressError = null
             )
         }
@@ -398,8 +399,8 @@ internal class MediaDetailsViewModel @Inject constructor(
             }
             mutableUiState.update {
                 it.copy(
-                    series = it.series.copy(pendingSeasons = it.series.pendingSeasons - ref),
-                    progressError = (result as? AppResult.Failure)?.error
+                    series = it.series.copy(pendingSeasons = it.series.pendingSeasons - number),
+                    progressError = (result as? AppResult.Failure)?.error ?: it.progressError
                 )
             }
         }
@@ -493,18 +494,34 @@ internal class MediaDetailsViewModel @Inject constructor(
             libraryRepository.observeEntry(requireNotNull(routeReference), args.mediaType).collectLatest { result ->
                 mutableUiState.update {
                     when (result) {
-                        is AppResult.Success -> it.copy(
-                            // A cached media row is not membership: opening Details stores the
-                            // fetched title locally, and favorites live outside the Library too, so
-                            // only the entry's own flag decides whether the action reads Add or Remove.
-                            isInLibrary = result.value?.inLibrary == true,
-                            isFavorite = result.value?.isFavorite ?: false,
-                            isAbandoned = result.value?.isAbandoned == true,
-                            libraryProgress = result.value?.progress ?: LibraryProgress.Unavailable,
-                            seriesCompletedAt = result.value?.seriesCompletedAt,
-                            watchedDate = result.value?.watchedDate,
-                            membershipError = null
-                        )
+                        is AppResult.Success -> {
+                            val completedAt = result.value?.seriesCompletedAt
+                            val updatedSeries = (it.series.content as? SeriesContentState.Ready)?.let { ready ->
+                                it.series.copy(
+                                    content = ready.copy(
+                                        progress = deriveSeriesProgress(
+                                            seasons = ready.seasons,
+                                            hasExplicitCompletion = completedAt != null,
+                                            hasProviderDetails = (it.content as? DetailContentState.Content)
+                                                ?.cached?.fetchedAt != null
+                                        )
+                                    )
+                                )
+                            } ?: it.series
+                            it.copy(
+                                // A cached media row is not membership: opening Details stores the
+                                // fetched title locally, and favorites live outside the Library too, so
+                                // only the entry's own flag decides whether the action reads Add or Remove.
+                                isInLibrary = result.value?.inLibrary == true,
+                                isFavorite = result.value?.isFavorite ?: false,
+                                isAbandoned = result.value?.isAbandoned == true,
+                                libraryProgress = result.value?.progress ?: LibraryProgress.Unavailable,
+                                seriesCompletedAt = completedAt,
+                                watchedDate = result.value?.watchedDate,
+                                series = updatedSeries,
+                                membershipError = null
+                            )
+                        }
                         is AppResult.Failure -> it.copy(membershipError = result.error)
                     }
                 }
@@ -535,13 +552,13 @@ internal class MediaDetailsViewModel @Inject constructor(
     fun setWatchedDate(date: java.time.LocalDate?) {
         val args = routeArgs ?: return
         if (mutableUiState.value.watchedDateUpdating) return
-        mutableUiState.update { it.copy(watchedDateUpdating = true) }
+        mutableUiState.update { it.copy(watchedDateUpdating = true, progressError = null) }
         viewModelScope.launch {
             val result = libraryRepository.setWatchedDate(requireNotNull(routeReference), args.mediaType, date)
             mutableUiState.update {
                 it.copy(
                     watchedDateUpdating = false,
-                    progressError = (result as? AppResult.Failure)?.error
+                    progressError = (result as? AppResult.Failure)?.error ?: it.progressError
                 )
             }
         }
@@ -647,7 +664,12 @@ internal class MediaDetailsViewModel @Inject constructor(
                             series = it.series.copy(
                                 content = SeriesContentState.Ready(
                                     seasons = result.value,
-                                    progress = deriveSeriesProgress(result.value)
+                                    progress = deriveSeriesProgress(
+                                        seasons = result.value,
+                                        hasExplicitCompletion = it.seriesCompletedAt != null,
+                                        hasProviderDetails = (it.content as? DetailContentState.Content)
+                                            ?.cached?.fetchedAt != null
+                                    )
                                 )
                             )
                         )
@@ -704,19 +726,19 @@ internal class MediaDetailsViewModel @Inject constructor(
 
     private fun startSeasonRefresh(season: CachedSeason, force: Boolean) {
         val args = routeArgs ?: return
-        val ref = season.season.externalRef
-        if (seasonRefreshJobs[ref]?.isActive == true) return
+        val number = season.season.seasonNumber
+        if (seasonRefreshJobs[number]?.isActive == true) return
         val loading = if (season.episodesFetchedAt == null) SeasonLoadState.Loading else SeasonLoadState.Refreshing
         mutableUiState.update {
-            it.copy(series = it.series.copy(seasonLoads = it.series.seasonLoads + (ref to loading)))
+            it.copy(series = it.series.copy(seasonLoads = it.series.seasonLoads + (number to loading)))
         }
-        seasonRefreshJobs[ref] = viewModelScope.launch {
-            val result = seriesRepository.refreshSeason(args.tmdbId, season.season.seasonNumber, force)
+        seasonRefreshJobs[number] = viewModelScope.launch {
+            val result = seriesRepository.refreshSeason(args.tmdbId, number, force)
             mutableUiState.update {
                 it.copy(
                     series = it.series.copy(
                         seasonLoads = it.series.seasonLoads + (
-                            ref to when (result) {
+                            number to when (result) {
                                 is AppResult.Success -> SeasonLoadState.Idle
                                 is AppResult.Failure -> SeasonLoadState.Error(result.error)
                             }

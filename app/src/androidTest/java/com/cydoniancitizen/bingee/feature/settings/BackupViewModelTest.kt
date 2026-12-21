@@ -13,6 +13,7 @@ import com.cydoniancitizen.bingee.core.model.MediaSource
 import com.cydoniancitizen.bingee.core.model.MediaType
 import com.cydoniancitizen.bingee.data.importexport.BACKUP_FORMAT_ID
 import com.cydoniancitizen.bingee.data.importexport.BACKUP_SCHEMA_VERSION
+import com.cydoniancitizen.bingee.data.importexport.BACKUP_SCHEMA_VERSION_V4
 import com.cydoniancitizen.bingee.data.importexport.BackupData
 import com.cydoniancitizen.bingee.data.importexport.BackupDataStore
 import com.cydoniancitizen.bingee.data.importexport.BackupDocument
@@ -21,13 +22,19 @@ import com.cydoniancitizen.bingee.data.importexport.BackupFileGateway
 import com.cydoniancitizen.bingee.data.importexport.BackupJsonCodec
 import com.cydoniancitizen.bingee.data.importexport.BackupLibraryEntry
 import com.cydoniancitizen.bingee.data.importexport.BackupMedia
-import com.cydoniancitizen.bingee.data.importexport.BackupParseResult
 import com.cydoniancitizen.bingee.data.importexport.BackupPreferences
 import com.cydoniancitizen.bingee.data.importexport.BackupRef
 import com.cydoniancitizen.bingee.data.importexport.BackupShareFileStore
+import com.cydoniancitizen.bingee.data.importexport.BackupV4DecodeResult
+import com.cydoniancitizen.bingee.data.importexport.BackupV4JsonDecoder
+import com.cydoniancitizen.bingee.data.importexport.BackupV4Movie
+import com.cydoniancitizen.bingee.data.importexport.BackupV4RecordVisitor
 import com.cydoniancitizen.bingee.data.importexport.BackupValidationResult
 import com.cydoniancitizen.bingee.data.importexport.BackupValidator
 import com.cydoniancitizen.bingee.data.library.local.BingeeDatabase
+import com.cydoniancitizen.bingee.data.library.local.ExternalRefEntity
+import com.cydoniancitizen.bingee.data.library.local.LibraryMembershipEntity
+import com.cydoniancitizen.bingee.data.library.local.MediaEntity
 import com.cydoniancitizen.bingee.data.settings.DataStoreReleaseNotificationPreferences
 import com.cydoniancitizen.bingee.data.settings.PortableUserPreferencesStore
 import com.cydoniancitizen.bingee.domain.background.BackgroundWorkScheduler
@@ -42,9 +49,11 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -165,7 +174,10 @@ class BackupViewModelTest {
         validation.release()
         dismissed.awaitOperation(BackupOperation.PREVIEW_READY)
         dismissed.cancelPreview()
+        assertEquals(BackupOperation.CANCELLED, dismissed.uiState.value.operation)
         dismissed.confirmRestore()
+        assertEquals(BackupOperation.CANCELLED, dismissed.uiState.value.operation)
+        dismissed.dismissFeedback()
         assertEquals(BackupOperation.IDLE, dismissed.uiState.value.operation)
 
         assertEquals(before, database.portableSnapshotDao().readSnapshot())
@@ -173,14 +185,25 @@ class BackupViewModelTest {
     }
 
     @Test
-    fun savingAndSharingExportRestorableUserData() = runBlocking {
+    fun savingAndSharingExportRestorableV4UserData() = runBlocking {
         val viewModel = viewModel(exportContext)
         try {
             viewModel.saveTo(Uri.fromFile(backupFile))
             viewModel.awaitOperation(BackupOperation.SUCCESS)
-            val saved = backupFile.inputStream().use { BackupJsonCodec.parse(it) } as BackupParseResult.Success
-            assertEquals(3, saved.document.schemaVersion)
-            assertEquals(listOf("1"), saved.document.data.media.map { it.primaryRef.externalId })
+            val savedBytes = backupFile.readBytes()
+            val savedMovies = mutableListOf<BackupV4Movie>()
+            val saved = BackupV4JsonDecoder.decode(
+                bytes = savedBytes,
+                today = today,
+                now = validationNow,
+                visitor = object : BackupV4RecordVisitor {
+                    override fun onMovie(movie: BackupV4Movie) {
+                        savedMovies.add(movie)
+                    }
+                }
+            ) as BackupV4DecodeResult.Success
+            assertEquals(BACKUP_SCHEMA_VERSION_V4, saved.preview.schemaVersion)
+            assertEquals(listOf(1L), savedMovies.map { it.tmdbId })
 
             viewModel.dismissFeedback()
             viewModel.share()
@@ -188,12 +211,89 @@ class BackupViewModelTest {
             val intent = checkNotNull(sharedIntent)
             assertEquals(Intent.ACTION_SEND, intent.action)
             val uri = checkNotNull(intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
-            val shared = context.contentResolver.openInputStream(uri).use {
-                BackupJsonCodec.parse(checkNotNull(it))
-            } as BackupParseResult.Success
-            assertEquals(saved.document, shared.document)
+            val sharedBytes = context.contentResolver.openInputStream(uri).use { checkNotNull(it).readBytes() }
+            assertEquals(savedBytes.toString(Charsets.UTF_8), sharedBytes.toString(Charsets.UTF_8))
+
+            // Import the exported v4 file back through BackupViewModel!
+            viewModel.dismissFeedback()
+            viewModel.importFrom(Uri.fromFile(backupFile))
+            viewModel.awaitOperation(BackupOperation.VALIDATING)
+            validation.awaitHeld()
+            validation.release()
+            val preview = checkNotNull(viewModel.awaitOperation(BackupOperation.PREVIEW_READY).preview)
+            assertEquals(BACKUP_SCHEMA_VERSION_V4, preview.schemaVersion)
+            assertEquals(1, preview.movieCount)
+            assertEquals(1, preview.libraryCount)
+            viewModel.confirmRestore()
+            viewModel.awaitOperation(BackupOperation.SUCCESS)
+            assertEquals(listOf("1"), database.portableSnapshotDao().readSnapshot().refs.map { it.externalId })
         } finally {
             viewModel.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun concurrentPersonalChangeInvalidatesPreviewAndPostCommitErrorReportsWarningNotRollback() = runBlocking {
+        val viewModel = viewModel()
+        try {
+            viewModel.importFrom(write(document("2")))
+            viewModel.awaitOperation(BackupOperation.VALIDATING)
+            validation.awaitHeld()
+            validation.release()
+            viewModel.awaitOperation(BackupOperation.PREVIEW_READY)
+
+            // Mutate personal data concurrently between preview and confirmation.
+            val dao = database.portableSnapshotDao()
+            val extraId = dao.insertMedia(
+                MediaEntity(
+                    mediaType = MediaType.MOVIE,
+                    title = "Concurrent Mutation",
+                    originalTitle = null,
+                    overview = null,
+                    posterUrl = null,
+                    releaseDate = null,
+                    createdAt = exportedAt,
+                    metadataUpdatedAt = exportedAt
+                )
+            )
+            dao.insertExternalRef(ExternalRefEntity(extraId, MediaSource.TMDB, MediaType.MOVIE, "99"))
+            dao.insertMembership(LibraryMembershipEntity(extraId, exportedAt))
+            val beforeConfirm = dao.readSnapshot()
+
+            viewModel.confirmRestore()
+            val failed = viewModel.awaitOperation(BackupOperation.FAILURE)
+            assertEquals(BackupFailureKind.STALE_PREVIEW, failed.failure)
+            assertEquals(beforeConfirm, dao.readSnapshot())
+        } finally {
+            viewModel.viewModelScope.cancel()
+        }
+
+        // Verify post-commit scheduler failure reports SUCCESS + SCHEDULING_WARNING (never TRANSACTION_FAILED).
+        val failingSchedulerVm = BackupViewModel(
+            clock = Clock.fixed(exportedAt, ZoneOffset.UTC),
+            dataStore = store,
+            fileGateway = BackupFileGateway(context, BackupShareFileStore(context)),
+            preferencesRepository = preferences(),
+            scheduler = object : BackgroundWorkScheduler {
+                override fun ensureCalendarRefresh() = Unit
+                override fun reconcileNotificationWork(enabled: Boolean) = error("post-commit scheduler failure")
+                override fun enqueueImmediateNotificationEvaluation() = Unit
+            },
+            dateSource = TestCalendarDateSource(today),
+            validationDispatcher = validation
+        )
+        try {
+            failingSchedulerVm.importFrom(write(document("7")))
+            failingSchedulerVm.awaitOperation(BackupOperation.VALIDATING)
+            validation.awaitHeld()
+            validation.release()
+            failingSchedulerVm.awaitOperation(BackupOperation.PREVIEW_READY)
+            failingSchedulerVm.confirmRestore()
+            val outcome = failingSchedulerVm.awaitOperation(BackupOperation.SUCCESS)
+            assertEquals(BackupFailureKind.SCHEDULING_WARNING, outcome.failure)
+            assertEquals(listOf("7"), database.portableSnapshotDao().readSnapshot().refs.map { it.externalId })
+        } finally {
+            failingSchedulerVm.viewModelScope.cancel()
         }
     }
 
@@ -201,17 +301,17 @@ class BackupViewModelTest {
     fun failedSaveAndShareReportWriteFailureAndAllowRetry() = runBlocking {
         val viewModel = viewModel(exportContext)
         try {
-            viewModel.saveTo(Uri.fromFile(context.cacheDir))
+            withContext(Dispatchers.Main) { viewModel.saveTo(Uri.fromFile(context.cacheDir)) }
             assertEquals(BackupFailureKind.WRITE_FAILED, viewModel.awaitOperation(BackupOperation.FAILURE).failure)
-            viewModel.saveTo(Uri.fromFile(backupFile))
+            withContext(Dispatchers.Main) { viewModel.saveTo(Uri.fromFile(backupFile)) }
             assertEquals(null, viewModel.awaitOperation(BackupOperation.SUCCESS).failure)
             assertTrue(backupFile.isFile)
 
             rejectShare = true
-            viewModel.share()
+            withContext(Dispatchers.Main) { viewModel.share() }
             assertEquals(BackupFailureKind.WRITE_FAILED, viewModel.awaitOperation(BackupOperation.FAILURE).failure)
             rejectShare = false
-            viewModel.share()
+            withContext(Dispatchers.Main) { viewModel.share() }
             assertEquals(null, viewModel.awaitOperation(BackupOperation.SUCCESS).failure)
             assertNotNull(sharedIntent)
         } finally {

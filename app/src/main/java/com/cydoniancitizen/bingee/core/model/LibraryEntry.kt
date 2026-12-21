@@ -10,6 +10,7 @@ data class LibraryEntry(
     val originalTitle: String? = null,
     val posterUrl: String? = null,
     val releaseDate: LocalDate? = null,
+    val releaseYear: Int? = releaseDate?.year,
     val overview: String? = null,
     val addedAt: Instant,
     val progress: LibraryProgress = LibraryProgress.Unavailable,

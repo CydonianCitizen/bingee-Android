@@ -91,7 +91,7 @@ class EpisodeDetailsScreenTest {
         compose.runOnIdle { assertEquals(LocalDate.of(2026, 8, 3), saved) }
     }
 
-    @Test fun episodeShowsSavedDateAndCancelDoesNotWrite() {
+    @Test fun episodeWritesOnlyAfterChangingTheDate() {
         var writes = 0
         compose.setContent {
             BingeeTheme {
@@ -107,6 +107,9 @@ class EpisodeDetailsScreenTest {
         compose.onNodeWithText("Episode plot").assertIsDisplayed()
         compose.onNodeWithText(text(R.string.watched_date_edit)).performScrollTo().performClick()
         compose.onNodeWithText(text(R.string.action_cancel)).performClick()
+        compose.runOnIdle { assertEquals(0, writes) }
+        compose.onNodeWithText(text(R.string.watched_date_edit)).performScrollTo().performClick()
+        compose.onNodeWithText(text(R.string.action_save)).performClick()
         compose.runOnIdle { assertEquals(0, writes) }
         compose.onNodeWithText(text(R.string.watched_date_edit)).performScrollTo().performClick()
         compose.onNodeWithText(text(R.string.watched_date_today)).performClick()

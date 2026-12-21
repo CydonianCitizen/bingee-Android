@@ -43,7 +43,6 @@ import com.cydoniancitizen.bingee.core.model.HistoryEpisode
 import com.cydoniancitizen.bingee.core.model.HistoryEpisodePage
 import com.cydoniancitizen.bingee.core.model.HistoryFilter
 import com.cydoniancitizen.bingee.core.model.HistoryItem
-import com.cydoniancitizen.bingee.core.model.HistoryOverview
 import com.cydoniancitizen.bingee.core.model.HistoryPage
 import com.cydoniancitizen.bingee.core.model.MediaSource
 import com.cydoniancitizen.bingee.core.model.MediaType
@@ -319,8 +318,7 @@ class HistoryScreenTest {
             HistoryUiState(
                 filter = HistoryFilter.EPISODES,
                 loading = false,
-                page = HistoryPage(listOf(row)),
-                overview = HistoryOverview(day, day)
+                page = HistoryPage(listOf(row))
             )
         )
         var opened = false
@@ -370,7 +368,6 @@ class HistoryScreenTest {
             filter = HistoryFilter.EPISODES,
             loading = false,
             page = HistoryPage(rows, hasNext = true),
-            overview = HistoryOverview(day, day),
             groups = rows.associate {
                 it.key to
                     HistoryGroupState(false, HistoryEpisodePage(listOf(child), hasNext = true))
@@ -386,7 +383,9 @@ class HistoryScreenTest {
             compose.onNodeWithTag("history-list").performScrollToIndex(index)
             assertPointSide(point, above = index == 0)
             val inCard = hasAnyAncestor(hasTestTag("history-card-${point.key}"))
-            compose.onNode(hasText(child.title, substring = true) and inCard).performScrollTo().assertIsDisplayed()
+            compose.onNode(hasText(requireNotNull(child.title), substring = true) and inCard)
+                .performScrollTo()
+                .assertIsDisplayed()
             compose.onNode(hasText(context.getString(R.string.history_next_episodes)) and inCard)
                 .performScrollTo().performClick()
         }

@@ -72,6 +72,7 @@ import com.cydoniancitizen.bingee.core.model.MediaType
 import com.cydoniancitizen.bingee.core.model.ReleaseEvent
 import com.cydoniancitizen.bingee.core.model.tmdbIdOrNull
 import com.cydoniancitizen.bingee.core.navigation.DetailRouteArgs
+import com.cydoniancitizen.bingee.data.library.local.DatabaseCompatibilityCheck
 import com.cydoniancitizen.bingee.data.notification.NotificationDetailIntent
 import com.cydoniancitizen.bingee.data.settings.AppTheme
 import com.cydoniancitizen.bingee.data.settings.AppearancePreferences
@@ -118,6 +119,7 @@ private val CheckTint = ColorProvider(Color.White)
 /** Small widget: the poster of the series being watched, with a button for its next episode. */
 internal class ContinueWatchingWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        if (!DatabaseCompatibilityCheck.check(context).isCompatible) return
         val snapshots = observeWidgetSnapshot(context, includeUpcoming = false)
         val initial = snapshots.first()
         val initialPoster = initial.watching?.posterUrl?.let { loadWidgetPoster(context, it) }
@@ -138,6 +140,7 @@ internal class UpNextWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        if (!DatabaseCompatibilityCheck.check(context).isCompatible) return
         val snapshots = observeWidgetSnapshot(context)
         val initial = snapshots.first()
         val initialSeriesPoster = initial.watching?.posterUrl?.let { loadWidgetPoster(context, it) }
@@ -162,7 +165,9 @@ class ContinueWatchingWidgetReceiver : GlanceAppWidgetReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        if (intent.changesWidgetInstances()) context.widgetEntryPoint().widgetUpdater().onInstancesChanged()
+        if (intent.changesWidgetInstances() && DatabaseCompatibilityCheck.check(context).isCompatible) {
+            context.widgetEntryPoint().widgetUpdater().onInstancesChanged()
+        }
     }
 }
 
@@ -171,7 +176,9 @@ class UpNextWidgetReceiver : GlanceAppWidgetReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        if (intent.changesWidgetInstances()) context.widgetEntryPoint().widgetUpdater().onInstancesChanged()
+        if (intent.changesWidgetInstances() && DatabaseCompatibilityCheck.check(context).isCompatible) {
+            context.widgetEntryPoint().widgetUpdater().onInstancesChanged()
+        }
     }
 }
 
@@ -418,7 +425,7 @@ private fun WidgetPoster(bitmap: Bitmap?, modifier: GlanceModifier) {
 private val WIDGET_PADDING = 12.dp
 private val SECTION_LABEL_HEIGHT = 20.dp
 private val SERIES_POSTER_HEIGHT = 108.dp
-private val MIN_SERIES_POSTER_HEIGHT = 48.dp
+private val MIN_SERIES_POSTER_HEIGHT = 72.dp
 private val RELEASE_POSTER_HEIGHT = 54.dp
 private val TWO_RELEASES_MIN_HEIGHT = 170.dp
 

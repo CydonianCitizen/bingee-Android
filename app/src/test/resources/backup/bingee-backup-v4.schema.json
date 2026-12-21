@@ -1,0 +1,352 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bingee.app/schema/bingee-backup-v4.schema.json",
+  "title": "Bingee backup v4",
+  "type": "object",
+  "required": [
+    "formatId",
+    "schemaVersion",
+    "exportedAt",
+    "movies",
+    "series"
+  ],
+  "properties": {
+    "formatId": {
+      "const": "bingee-backup"
+    },
+    "schemaVersion": {
+      "const": 4
+    },
+    "exportedAt": {
+      "$ref": "#/$defs/utcTimestamp"
+    },
+    "movies": {
+      "type": "array",
+      "maxItems": 250000,
+      "items": {
+        "$ref": "#/$defs/movie"
+      }
+    },
+    "series": {
+      "type": "array",
+      "maxItems": 250000,
+      "items": {
+        "$ref": "#/$defs/series"
+      }
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "tmdbId": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192,
+      "pattern": "\\S"
+    },
+    "year": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9999
+    },
+    "utcTimestamp": {
+      "type": "string",
+      "format": "date-time",
+      "minLength": 20,
+      "maxLength": 64,
+      "pattern": "^(?!0000)[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$"
+    },
+    "civilDate": {
+      "type": "string",
+      "format": "date",
+      "minLength": 10,
+      "maxLength": 10,
+      "pattern": "^(?!0000)[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "rating": {
+      "type": "object",
+      "required": [
+        "value",
+        "ratedAt"
+      ],
+      "properties": {
+        "value": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "ratedAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        }
+      },
+      "additionalProperties": true
+    },
+    "watchedEpisode": {
+      "type": "object",
+      "required": [
+        "tmdbId",
+        "season",
+        "episode",
+        "watchedAt"
+      ],
+      "properties": {
+        "tmdbId": {
+          "$ref": "#/$defs/tmdbId"
+        },
+        "season": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "episode": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "watchedAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        }
+      },
+      "additionalProperties": true
+    },
+    "movie": {
+      "type": "object",
+      "required": [
+        "tmdbId",
+        "title"
+      ],
+      "properties": {
+        "tmdbAliases": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 250000,
+          "items": { "$ref": "#/$defs/tmdbId" }
+        },
+        "tmdbId": {
+          "$ref": "#/$defs/tmdbId"
+        },
+        "title": {
+          "$ref": "#/$defs/title"
+        },
+        "year": {
+          "$ref": "#/$defs/year"
+        },
+        "addedAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "favorite": {
+          "type": "boolean",
+          "default": false
+        },
+        "favoriteAddedAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "watchedAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "watchedDate": {
+          "$ref": "#/$defs/civilDate"
+        },
+        "rating": {
+          "$ref": "#/$defs/rating"
+        }
+      },
+      "dependentRequired": {
+        "favoriteAddedAt": [
+          "favorite"
+        ],
+        "watchedDate": [
+          "watchedAt"
+        ]
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "favoriteAddedAt"
+            ]
+          },
+          "then": {
+            "properties": {
+              "favorite": {
+                "const": true
+              }
+            }
+          }
+        },
+        {
+          "anyOf": [
+            {
+              "required": [
+                "addedAt"
+              ]
+            },
+            {
+              "required": [
+                "favorite"
+              ],
+              "properties": {
+                "favorite": {
+                  "const": true
+                }
+              }
+            },
+            {
+              "required": [
+                "watchedAt"
+              ]
+            },
+            {
+              "required": [
+                "rating"
+              ]
+            }
+          ]
+        }
+      ],
+      "additionalProperties": true
+    },
+    "series": {
+      "type": "object",
+      "required": [
+        "tmdbId",
+        "title"
+      ],
+      "properties": {
+        "tmdbAliases": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 250000,
+          "items": { "$ref": "#/$defs/tmdbId" }
+        },
+        "tmdbId": {
+          "$ref": "#/$defs/tmdbId"
+        },
+        "title": {
+          "$ref": "#/$defs/title"
+        },
+        "year": {
+          "$ref": "#/$defs/year"
+        },
+        "addedAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "favorite": {
+          "type": "boolean",
+          "default": false
+        },
+        "favoriteAddedAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "completedAt": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "watchedDate": {
+          "$ref": "#/$defs/civilDate"
+        },
+        "abandoned": {
+          "type": "boolean",
+          "default": false
+        },
+        "rating": {
+          "$ref": "#/$defs/rating"
+        },
+        "watchedEpisodes": {
+          "type": "array",
+          "maxItems": 5000000,
+          "items": {
+            "$ref": "#/$defs/watchedEpisode"
+          }
+        }
+      },
+      "dependentRequired": {
+        "favoriteAddedAt": [
+          "favorite"
+        ],
+        "watchedDate": [
+          "completedAt"
+        ]
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "favoriteAddedAt"
+            ]
+          },
+          "then": {
+            "properties": {
+              "favorite": {
+                "const": true
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "abandoned"
+            ],
+            "properties": {
+              "abandoned": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "addedAt"
+            ]
+          }
+        },
+        {
+          "anyOf": [
+            {
+              "required": [
+                "addedAt"
+              ]
+            },
+            {
+              "required": [
+                "favorite"
+              ],
+              "properties": {
+                "favorite": {
+                  "const": true
+                }
+              }
+            },
+            {
+              "required": [
+                "completedAt"
+              ]
+            },
+            {
+              "required": [
+                "rating"
+              ]
+            },
+            {
+              "required": [
+                "watchedEpisodes"
+              ],
+              "properties": {
+                "watchedEpisodes": {
+                  "minItems": 1
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "additionalProperties": true
+    }
+  }
+}

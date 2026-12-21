@@ -24,7 +24,7 @@
     <string name="action_cancel">Annulla</string>
     <string name="action_dismiss">Chiudi</string>
     <string name="onboarding_title">Connettiti a TMDB</string>
-    <string name="onboarding_description">Inserisci il tuo token di accesso in lettura API TMDB per abilitare i metadati remoti.</string>
+    <string name="onboarding_description">Inserisci il tuo token di accesso in lettura API TMDB per abilitare i metadati remoti. Puoi crearne uno dalla sezione API delle impostazioni del tuo account TMDB.</string>
     <string name="onboarding_no_backend">bingee non possiede un backend proprietario. Le tue credenziali restano su questo dispositivo.</string>
     <string name="onboarding_continue_configured">Continua su bingee</string>
     <string name="onboarding_continue_offline">Continua senza TMDB</string>
@@ -61,7 +61,7 @@
     <string name="search_category_movies">Film</string>
     <string name="search_category_tv">Serie TV</string>
     <string name="search_idle_title">Trova qualcosa da guardare</string>
-    <string name="search_idle_body">Inserisci almeno un carattere. La ricerca parte dopo una breve pausa.</string>
+    <string name="search_idle_body">Inserisci almeno un carattere diverso dallo spazio. La ricerca parte dopo una breve pausa.</string>
     <string name="search_loading">Ricerca su TMDB in corso</string>
     <string name="search_empty_title">Nessun risultato</string>
     <string name="search_empty_body">Prova con un altro titolo o categoria.</string>
@@ -345,6 +345,7 @@
     <string name="statistics_movies_watched">Film visti</string>
     <string name="statistics_episodes_watched">Episodi visti</string>
     <string name="statistics_watch_time_unavailable">Non disponibile</string>
+    <string name="statistics_watch_time_partial">Durata parziale</string>
     <string name="statistics_duration_day_short">g</string>
     <string name="statistics_duration_hour_short">h</string>
     <string name="statistics_duration_minute_short">m</string>
@@ -475,14 +476,22 @@
     <string name="settings_notifications_seasons">Prime visioni delle stagioni</string>
     <string name="settings_notifications_episodes">Trasmissioni degli episodi</string>
     <string name="settings_backup_title">Dati e backup</string>
-    <string name="settings_backup_description">La tua libreria, cronologia di visione, voti e scelte di notifica selezionate ti appartengono. I backup funzionano offline. Il formato JSON esportato è la versione 3; il ripristino supporta le versioni 1, 2 e 3.</string>
-    <string name="backup_plaintext_warning">Questo backup è un JSON in chiaro leggibile. Può contenere cronologia, voti e categorie di notifica. Non è cifrato né protetto da password.</string>
+    <string name="settings_backup_description">La tua libreria, cronologia di visione, preferiti e voti ti appartengono. I backup funzionano offline. L\'esportazione usa il formato JSON non compresso versione 4; il ripristino supporta le versioni 1, 2, 3 e 4 preservando le impostazioni dell\'app e recuperando progressivamente in background i metadati TMDB mancanti.</string>
+    <string name="backup_plaintext_warning">Questo backup è un JSON in chiaro leggibile. Può contenere libreria, cronologia di visione, preferiti e voti. Non è cifrato né protetto da password.</string>
     <string name="backup_save">Salva backup</string>
     <string name="backup_share">Condividi backup</string>
     <string name="backup_restore">Ripristina backup</string>
     <string name="backup_operation_in_progress">Operazione backup in corso</string>
+    <string name="backup_status_saving">Salvataggio backup…</string>
+    <string name="backup_status_sharing">Preparazione backup da condividere…</string>
+    <string name="backup_status_acquiring">Acquisizione file di backup…</string>
+    <string name="backup_status_validating">Validazione backup…</string>
+    <string name="backup_status_restoring">Applicazione ripristino…</string>
     <string name="backup_success">Operazione backup completata.</string>
+    <string name="backup_restore_v4_success">I tuoi dati personali sono già stati ripristinati. I metadati TMDB mancanti saranno recuperati progressivamente in background; alcune statistiche possono essere temporaneamente incomplete mentre continui a utilizzare l\'applicazione.</string>
+    <string name="backup_cancelled">Ripristino annullato. I dati locali esistenti sono stati mantenuti.</string>
     <string name="backup_replace_title">Sostituire dati locali?</string>
+    <string name="backup_preview_exported_at">Esportato il: %1$s.</string>
     <string name="backup_preview_counts">In arrivo: %1$s (%2$s, %3$s).</string>
     <plurals name="backup_preview_title_count">
         <item quantity="one">%1$d titolo</item>
@@ -499,10 +508,14 @@
         <item quantity="many">%1$d serie</item>
         <item quantity="other">%1$d serie</item>
     </plurals>
+    <string name="backup_preview_personal_vs_library">Opere con dati personali: %1$d · in Libreria: %2$d.</string>
     <string name="backup_preview_personal_counts">Libreria %1$d · film visti %2$d · episodi visti %3$d · voti %4$d.</string>
+    <string name="backup_preview_extended_counts">Preferiti %1$d · serie completate %2$d · serie abbandonate %3$d.</string>
     <string name="backup_preview_current_library">Voci attuali della Libreria da sostituire: %1$d.</string>
-    <string name="backup_replace_warning">La modalità sostituzione cancella appartenenza corrente alla Libreria, progressi, voti, scelte notifiche portabili, dettagli in cache, stato aggiornamento calendario, eventi di uscita e cronologia consegna notifiche.</string>
-    <string name="backup_preserved_warning">La credenziale TMDB, il permesso notifiche, l\'abilitazione notifiche, il canale notifiche e lo stato WorkManager restano su dispositivo. I metadati remoti potrebbero richiedere un aggiornamento in seguito.</string>
+    <string name="backup_replace_warning">Il ripristino sostituisce i dati personali esistenti (appartenenza alla Libreria, preferiti, progressi, voti e stato abbandonato) insieme a dettagli in cache, stato aggiornamento calendario, eventi di uscita e cronologia consegna notifiche.</string>
+    <string name="backup_preserved_warning">Le impostazioni correnti dell\'app (tema, lingua, dimensione testo, modalità di visualizzazione, spoiler, preferenze notifiche), la credenziale TMDB, il permesso notifiche e lo stato del dispositivo sono preservati.</string>
+    <string name="backup_v4_metadata_notice">I tuoi dati personali vengono ripristinati immediatamente offline. I metadati TMDB mancanti (poster, trame, date di uscita complete, durate, generi e dettagli episodi) saranno recuperati progressivamente in background; alcune statistiche possono essere temporaneamente incomplete mentre continui a utilizzare l\'applicazione.</string>
+    <string name="backup_legacy_settings_ignored_notice">Le impostazioni presenti in questo backup legacy sono state validate e non sovrascriveranno le impostazioni correnti dell\'app.</string>
     <string name="backup_replace_local_data">Sostituisci dati locali</string>
     <string name="backup_error_unreadable">Impossibile leggere il file di backup.</string>
     <string name="backup_error_too_large">Il file di backup è troppo grande.</string>
@@ -515,8 +528,32 @@
     <string name="backup_error_missing_reference">Il backup contiene un riferimento mancante.</string>
     <string name="backup_error_conflicting_reference">Il backup contiene identità in conflitto.</string>
     <string name="backup_error_write">Impossibile salvare o condividere il backup.</string>
+    <string name="backup_error_insufficient_storage">Spazio di archiviazione insufficiente per completare l\'operazione di backup. I dati locali esistenti sono stati mantenuti.</string>
+    <string name="backup_error_integrity_mismatch">Il file di backup acquisito è cambiato o non è più disponibile prima del ripristino. Seleziona nuovamente il file. I dati locali esistenti sono stati mantenuti.</string>
+    <string name="backup_error_stale_preview">I dati personali locali sono cambiati dopo l\'anteprima. Seleziona nuovamente il backup per verificare i nuovi conteggi. I dati locali esistenti sono stati mantenuti.</string>
+    <string name="backup_error_commit_uncertain">Impossibile confermare l\'esito del salvataggio del ripristino. Verifica la tua libreria prima di riprovare.</string>
     <string name="backup_error_transaction">Ripristino fallito. I dati locali esistenti sono stati mantenuti.</string>
-    <string name="backup_warning_schedule">Dati ripristinati. Non è stato possibile riallineare la pianificazione delle notifiche in background; nessun dato è stato annullato.</string>
+    <string name="backup_warning_schedule">Dati ripristinati. Non è stato possibile avviare subito la pianificazione in background, che riprenderà al prossimo avvio dell\'app; nessun dato è stato annullato.</string>
+    <plurals name="backup_reconstruction_active">
+        <item quantity="one">Recupero metadati TMDB in background (%1$d titolo rimanente). Alcune statistiche possono essere temporaneamente incomplete; puoi continuare a utilizzare l\'applicazione.</item>
+        <item quantity="many">Recupero metadati TMDB in background (%1$d titoli rimanenti). Alcune statistiche possono essere temporaneamente incomplete; puoi continuare a utilizzare l\'applicazione.</item>
+        <item quantity="other">Recupero metadati TMDB in background (%1$d titoli rimanenti). Alcune statistiche possono essere temporaneamente incomplete; puoi continuare a utilizzare l\'applicazione.</item>
+    </plurals>
+    <plurals name="backup_reconstruction_paused_offline">
+        <item quantity="one">Recupero metadati in attesa di connessione (%1$d titolo rimanente). I tuoi dati personali sono già ripristinati e utilizzabili offline.</item>
+        <item quantity="many">Recupero metadati in attesa di connessione (%1$d titoli rimanenti). I tuoi dati personali sono già ripristinati e utilizzabili offline.</item>
+        <item quantity="other">Recupero metadati in attesa di connessione (%1$d titoli rimanenti). I tuoi dati personali sono già ripristinati e utilizzabili offline.</item>
+    </plurals>
+    <plurals name="backup_reconstruction_paused_credential">
+        <item quantity="one">Recupero metadati sospeso (%1$d titolo rimanente): configura una credenziale TMDB valida nelle impostazioni Privacy per riprendere. I tuoi dati personali sono già ripristinati e utilizzabili.</item>
+        <item quantity="many">Recupero metadati sospeso (%1$d titoli rimanenti): configura una credenziale TMDB valida nelle impostazioni Privacy per riprendere. I tuoi dati personali sono già ripristinati e utilizzabili.</item>
+        <item quantity="other">Recupero metadati sospeso (%1$d titoli rimanenti): configura una credenziale TMDB valida nelle impostazioni Privacy per riprendere. I tuoi dati personali sono già ripristinati e utilizzabili.</item>
+    </plurals>
+    <plurals name="backup_reconstruction_unavailable">
+        <item quantity="one">%1$d titolo non è attualmente disponibile su TMDB. Tutti i dati personali sono stati preservati.</item>
+        <item quantity="many">%1$d titoli non sono attualmente disponibili su TMDB. Tutti i dati personali sono stati preservati.</item>
+        <item quantity="other">%1$d titoli non sono attualmente disponibili su TMDB. Tutti i dati personali sono stati preservati.</item>
+    </plurals>
     <string name="tvtime_import_title">Importa cronologia TV Time</string>
     <string name="tvtime_import_open_action">Importa cronologia TV Time</string>
     <string name="tvtime_import_experimental">Sperimentale: supporta un formato JSON ZIP documentato.</string>
@@ -635,6 +672,7 @@
     <string name="history_collapsed">Episodi compressi</string>
     <string name="history_special">Speciale %1$d</string>
     <string name="history_episode_number">S%1$d E%2$d</string>
+    <string name="history_episode_row">%1$s · %2$s</string>
     <string name="history_next_page">Pagina successiva</string>
     <string name="history_previous_episodes">Episodi precedenti</string>
     <string name="history_next_episodes">Episodi successivi</string>
@@ -648,4 +686,9 @@
     <string name="settings_font_size_percent">%1$d%%</string>
     <string name="settings_font_size_body" formatted="false">100% segue la dimensione di sistema. Si applica a tutta l’app al rilascio dello slider. Salvata su questo dispositivo.</string>
     <string name="detail_rating_score">%1$d/10</string>
+    <string name="tvtime_import_unknown_year">\?</string>
+    <string name="incompatible_db_title">Database locale incompatibile</string>
+    <string name="incompatible_db_body_versioned">È stato rilevato un database locale incompatibile (versione %1$d, attesa %2$d). Nessun dato è stato cancellato automaticamente.</string>
+    <string name="incompatible_db_body_unknown">È stato rilevato un database locale illeggibile o incompatibile (versione attesa %1$d). Nessun dato è stato cancellato automaticamente.</string>
+    <string name="incompatible_db_hint">Per proteggere i tuoi dati, assicurati di avere un backup JSON prima di cancellare lo spazio di archiviazione dell\'app dalle impostazioni di sistema, quindi ripristina il backup.</string>
 </resources>

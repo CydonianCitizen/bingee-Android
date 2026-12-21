@@ -349,14 +349,22 @@
     <string name="settings_notifications_seasons">Season premieres</string>
     <string name="settings_notifications_episodes">Episode airings</string>
     <string name="settings_backup_title">Data &amp; backup</string>
-    <string name="settings_backup_description">Your library, viewing history, ratings, and selected notification choices belong to you. Backups work offline. Export uses JSON format version 3; restore supports versions 1, 2, and 3.</string>
-    <string name="backup_plaintext_warning">This backup is readable plaintext JSON. It may contain viewing history, ratings, and notification categories. It is not encrypted or password protected.</string>
+    <string name="settings_backup_description">Your library, viewing history, favorites, and ratings belong to you. Backups work offline. Export uses uncompressed JSON format version 4; restore supports versions 1, 2, 3, and 4 while preserving your app settings and recovering missing TMDB metadata progressively in the background.</string>
+    <string name="backup_plaintext_warning">This backup is readable plaintext JSON. It may contain your library, viewing history, favorites, and ratings. It is not encrypted or password protected.</string>
     <string name="backup_save">Save backup</string>
     <string name="backup_share">Share backup</string>
     <string name="backup_restore">Restore backup</string>
     <string name="backup_operation_in_progress">Backup operation in progress</string>
+    <string name="backup_status_saving">Saving backup…</string>
+    <string name="backup_status_sharing">Preparing backup to share…</string>
+    <string name="backup_status_acquiring">Acquiring backup file…</string>
+    <string name="backup_status_validating">Validating backup…</string>
+    <string name="backup_status_restoring">Applying restore…</string>
     <string name="backup_success">Backup operation completed.</string>
+    <string name="backup_restore_v4_success">Your personal data has been restored. Missing TMDB metadata will be recovered progressively in the background; some statistics may be temporarily incomplete while you continue using the app.</string>
+    <string name="backup_cancelled">Backup restore was cancelled. Existing local data was kept.</string>
     <string name="backup_replace_title">Replace local data?</string>
+    <string name="backup_preview_exported_at">Exported at: %1$s.</string>
     <string name="backup_preview_counts">Incoming: %1$s (%2$s, %3$s).</string>
     <plurals name="backup_preview_title_count">
         <item quantity="one">%1$d title</item>
@@ -370,10 +378,14 @@
         <item quantity="one">%1$d series</item>
         <item quantity="other">%1$d series</item>
     </plurals>
+    <string name="backup_preview_personal_vs_library">Titles with personal data: %1$d · in Library: %2$d.</string>
     <string name="backup_preview_personal_counts">Library %1$d · watched movies %2$d · watched episodes %3$d · ratings %4$d.</string>
+    <string name="backup_preview_extended_counts">Favorites %1$d · completed series %2$d · abandoned series %3$d.</string>
     <string name="backup_preview_current_library">Current Library entries to replace: %1$d.</string>
-    <string name="backup_replace_warning">Replace mode clears current Library membership, progress, ratings, portable notification choices, cached details, calendar refresh state, release events, and notification delivery history.</string>
-    <string name="backup_preserved_warning">TMDB credential, notification permission, notification enablement, notification channel, and WorkManager state stay on this device. Remote metadata may need refresh later.</string>
+    <string name="backup_replace_warning">Restore replaces existing personal data (Library membership, favorites, watch progress, ratings, and abandoned status) along with cached details, calendar refresh state, release events, and notification delivery history.</string>
+    <string name="backup_preserved_warning">Your current app settings (theme, language, text size, display modes, spoiler setting, notification preferences), TMDB credential, notification permission, and device state are preserved.</string>
+    <string name="backup_v4_metadata_notice">Your personal data is restored immediately offline. Missing TMDB metadata (posters, overviews, full release dates, runtimes, genres, and episode details) will be recovered progressively in the background; some statistics may be temporarily incomplete while you continue using the app.</string>
+    <string name="backup_legacy_settings_ignored_notice">Settings stored in this legacy backup were validated and will not overwrite your current app settings.</string>
     <string name="backup_replace_local_data">Replace local data</string>
     <string name="backup_error_unreadable">Backup file could not be read.</string>
     <string name="backup_error_too_large">Backup file is too large.</string>
@@ -386,8 +398,28 @@
     <string name="backup_error_missing_reference">Backup contains a missing reference.</string>
     <string name="backup_error_conflicting_reference">Backup contains conflicting identities.</string>
     <string name="backup_error_write">Backup could not be saved or shared.</string>
+    <string name="backup_error_insufficient_storage">Not enough free storage space to complete the backup operation. Existing local data was kept.</string>
+    <string name="backup_error_integrity_mismatch">The acquired backup file changed or became unavailable before restore. Select the file again. Existing local data was kept.</string>
+    <string name="backup_error_stale_preview">Local personal data changed after this preview was generated. Select the backup again to review updated counts. Existing local data was kept.</string>
+    <string name="backup_error_commit_uncertain">The restore commit result could not be confirmed. Verify your library before trying again.</string>
     <string name="backup_error_transaction">Restore failed. Existing local data was kept.</string>
-    <string name="backup_warning_schedule">Data restored. Background notification scheduling could not be reconciled; no data was rolled back.</string>
+    <string name="backup_warning_schedule">Data restored. Background work scheduling could not be reconciled immediately and will resume on the next app launch; no data was rolled back.</string>
+    <plurals name="backup_reconstruction_active">
+        <item quantity="one">Recovering TMDB metadata in the background (%1$d title remaining). Some statistics may be temporarily incomplete; you can continue using the app.</item>
+        <item quantity="other">Recovering TMDB metadata in the background (%1$d titles remaining). Some statistics may be temporarily incomplete; you can continue using the app.</item>
+    </plurals>
+    <plurals name="backup_reconstruction_paused_offline">
+        <item quantity="one">Metadata recovery waiting for connection (%1$d title remaining). Your personal data is already restored and usable offline.</item>
+        <item quantity="other">Metadata recovery waiting for connection (%1$d titles remaining). Your personal data is already restored and usable offline.</item>
+    </plurals>
+    <plurals name="backup_reconstruction_paused_credential">
+        <item quantity="one">Metadata recovery paused (%1$d title remaining): configure a valid TMDB Read Access Token in Privacy settings to resume. Your personal data is already restored and usable.</item>
+        <item quantity="other">Metadata recovery paused (%1$d titles remaining): configure a valid TMDB Read Access Token in Privacy settings to resume. Your personal data is already restored and usable.</item>
+    </plurals>
+    <plurals name="backup_reconstruction_unavailable">
+        <item quantity="one">%1$d title is currently unavailable on TMDB. All personal data was preserved.</item>
+        <item quantity="other">%1$d titles are currently unavailable on TMDB. All personal data was preserved.</item>
+    </plurals>
     <string name="tvtime_import_title">Import TV Time history</string>
     <string name="tvtime_import_open_action">Import TV Time history</string>
     <string name="tvtime_import_experimental">Experimental: supports one documented JSON ZIP format.</string>
@@ -588,6 +620,7 @@
     <string name="statistics_movies_watched">Movies watched</string>
     <string name="statistics_episodes_watched">Episodes watched</string>
     <string name="statistics_watch_time_unavailable">Unavailable</string>
+    <string name="statistics_watch_time_partial">Partial duration</string>
     <string name="statistics_duration_day_short">d</string>
     <string name="statistics_duration_hour_short">h</string>
     <string name="statistics_duration_minute_short">m</string>
@@ -624,6 +657,7 @@
     <string name="history_collapsed">Episodes collapsed</string>
     <string name="history_special">Special %1$d</string>
     <string name="history_episode_number">S%1$d E%2$d</string>
+    <string name="history_episode_row">%1$s · %2$s</string>
     <string name="history_next_page">Next page</string>
     <string name="history_previous_episodes">Previous episodes</string>
     <string name="history_next_episodes">Next episodes</string>
@@ -636,4 +670,9 @@
     <string name="settings_font_size_percent">%1$d%%</string>
     <string name="settings_font_size_body" formatted="false">100% follows the system text size. Applies throughout the app when you release the slider. Saved on this device.</string>
     <string name="detail_rating_score">%1$d/10</string>
+    <string name="tvtime_import_unknown_year">\?</string>
+    <string name="incompatible_db_title">Incompatible local database</string>
+    <string name="incompatible_db_body_versioned">An incompatible local database (version %1$d, expected %2$d) was found. No data has been deleted automatically.</string>
+    <string name="incompatible_db_body_unknown">An unreadable or incompatible local database (expected version %1$d) was found. No data has been deleted automatically.</string>
+    <string name="incompatible_db_hint">To preserve your data, make sure you have a JSON backup before clearing app storage from system settings, then restore your backup.</string>
 </resources>

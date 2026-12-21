@@ -9,6 +9,8 @@ import com.cydoniancitizen.bingee.core.model.CalendarRefreshOutcome
 import com.cydoniancitizen.bingee.core.model.MediaSource
 import com.cydoniancitizen.bingee.core.result.AppError
 import com.cydoniancitizen.bingee.core.result.AppResult
+import com.cydoniancitizen.bingee.data.importexport.RestoreGeneration
+import com.cydoniancitizen.bingee.data.library.local.DatabaseCompatibilityCheck
 import com.cydoniancitizen.bingee.domain.background.BackgroundWorkScheduler
 import com.cydoniancitizen.bingee.domain.repository.BackgroundRefreshPlanner
 import com.cydoniancitizen.bingee.domain.repository.CalendarRefreshCoordinator
@@ -24,7 +26,12 @@ internal class CalendarRefreshWorker @AssistedInject constructor(
     @Assisted workerParameters: WorkerParameters,
     private val executor: CalendarRefreshWorkerExecutor
 ) : CoroutineWorker(appContext, workerParameters) {
-    override suspend fun doWork(): Result = executor.execute(runAttemptCount).toResult()
+    override suspend fun doWork(): Result {
+        if (!DatabaseCompatibilityCheck.check(applicationContext).isCompatible) {
+            return Result.success()
+        }
+        return executor.execute(runAttemptCount).toResult()
+    }
 
     internal companion object {
         const val BATCH_SIZE = BackgroundRefreshPlanner.TITLE_LIMIT
@@ -36,14 +43,19 @@ internal class CalendarRefreshWorkerExecutor @Inject constructor(
     private val planner: BackgroundRefreshPlanner,
     private val credentialRepository: TmdbCredentialRepository,
     private val refreshCoordinator: CalendarRefreshCoordinator,
-    private val scheduler: BackgroundWorkScheduler
+    private val scheduler: BackgroundWorkScheduler,
+    private val restoreGeneration: RestoreGeneration = RestoreGeneration()
 ) {
     suspend fun execute(runAttemptCount: Int): WorkerRunDecision {
+        val startedGeneration = restoreGeneration.currentIdentity
+        if (startedGeneration.activeRestores > 0) return WorkerRunDecision.SUCCESS
         val plan = when (val result = planner.plan(BATCH_SIZE)) {
             is AppResult.Success -> result.value
             is AppResult.Failure -> return workerRunDecision(result.error, runAttemptCount)
         }
-        if (plan.isEmpty()) return WorkerRunDecision.SUCCESS
+        if (plan.isEmpty() || !restoreGeneration.isSameGeneration(startedGeneration)) {
+            return WorkerRunDecision.SUCCESS
+        }
 
         if (plan.any { it.mediaRef.source == MediaSource.TMDB }) {
             try {
@@ -53,8 +65,10 @@ internal class CalendarRefreshWorkerExecutor @Inject constructor(
             } catch (_: Exception) {
             }
         }
+        if (!restoreGeneration.isSameGeneration(startedGeneration)) return WorkerRunDecision.SUCCESS
 
         val summary = refreshCoordinator.refresh(plan)
+        if (!restoreGeneration.isSameGeneration(startedGeneration)) return WorkerRunDecision.SUCCESS
         return when (summary.outcome) {
             CalendarRefreshOutcome.COMPLETE_SUCCESS,
             CalendarRefreshOutcome.PARTIAL_SUCCESS -> {

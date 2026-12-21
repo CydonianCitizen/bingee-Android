@@ -2,6 +2,7 @@ package com.cydoniancitizen.bingee.feature.widget
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.text.format.DateFormat
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -110,7 +111,13 @@ internal fun widgetDayLabel(
 ): String = when (date) {
     today -> todayLabel
     today.plusDays(1) -> tomorrowLabel
-    else -> date.format(DateTimeFormatter.ofPattern("EEE d MMM", locale))
+    else -> {
+        val pattern = runCatching { DateFormat.getBestDateTimePattern(locale, "EEEdMMM") }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: "EEE d MMM"
+        date.format(DateTimeFormatter.ofPattern(pattern, locale))
+    }
 }
 
 /** Widgets are not Hilt entry points themselves, so they reach the app graph through this. */
