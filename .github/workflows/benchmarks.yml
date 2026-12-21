@@ -1,0 +1,145 @@
+name: Backup v4 Benchmarks
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  jvm-scale-benchmark:
+    name: JVM backup v4 scale benchmark (D1–D5)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Validate Gradle Wrapper
+        uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+
+      - name: Set up JDK
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+        with:
+          cache-provider: basic
+          cache-read-only: true
+
+      - name: Make Gradle Wrapper executable
+        run: chmod +x gradlew
+
+      - name: Run JVM backup v4 scale benchmarks
+        run: ./gradlew :app:testDebugUnitTest -PincludeBenchmarks=true --stacktrace
+
+      - name: Verify only JVM benchmark suite executed
+        run: |
+          python3 - <<'EOF'
+          import glob, sys, xml.etree.ElementTree as ET
+          files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"))
+          if not files:
+              sys.exit("No JVM benchmark test result XML files found.")
+          expected = {"com.cydoniancitizen.bingee.data.importexport.BackupV4ScaleBenchmarkTest"}
+          suites = {}
+          for f in files:
+              root = ET.parse(f).getroot()
+              suites[root.attrib.get("name", "")] = int(root.attrib.get("tests", "0"))
+          print("Executed JVM suites:", suites)
+          total = sum(suites.values())
+          if total <= 0:
+              sys.exit("Zero JVM benchmark tests executed.")
+          unexpected = set(suites) - expected
+          if unexpected:
+              sys.exit(f"Unexpected non-benchmark JVM suites executed: {sorted(unexpected)}")
+          EOF
+
+      - name: Upload JVM benchmark reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: jvm-backup-v4-benchmark-reports
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  android-e2e-benchmark:
+    name: Android Room WAL backup v4 end-to-end benchmark (API 33)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Validate Gradle Wrapper
+        uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+
+      - name: Set up JDK
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+        with:
+          cache-provider: basic
+          cache-read-only: true
+
+      - name: Make Gradle Wrapper executable
+        run: chmod +x gradlew
+
+      - name: Build debug and androidTest APKs
+        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --stacktrace
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run @BackupBenchmark backup v4 end-to-end benchmarks
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -no-boot-anim -camera-back none
+          script: |
+            set -euo pipefail
+            mkdir -p benchmark-logs
+            adb install -r app/build/outputs/apk/debug/app-debug.apk
+            adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+
+            log="benchmark-logs/backup-v4-e2e-benchmark.log"
+            adb shell am instrument -w -e annotation com.cydoniancitizen.bingee.data.importexport.BackupBenchmark \
+              com.cydoniancitizen.bingee.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
+            if grep -qE "FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|Process crashed" "$log"; then
+              echo "Benchmark failures or crash detected"
+              exit 1
+            fi
+            if ! grep -qE "OK \([1-9][0-9]* tests?\)" "$log"; then
+              echo "No non-zero successful completion marker in benchmark output"
+              exit 1
+            fi
+
+      - name: Upload Android benchmark metrics and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: android-backup-v4-benchmark-logs
+          path: benchmark-logs/
+          if-no-files-found: ignore
+          retention-days: 30

@@ -5,129 +5,107 @@ on:
     branches:
       - main
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
-    name: Verify debug build
+    name: Format, JVM tests, lint, and APKs
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Validate Gradle Wrapper
-        uses: gradle/actions/wrapper-validation@v6
+        uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
 
       - name: Set up JDK
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
         with:
           cache-provider: basic
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
       - name: Make Gradle Wrapper executable
         run: chmod +x gradlew
 
-      - name: Format, test, lint, and build
-        run: ./gradlew spotlessCheck test lint assembleDebug --stacktrace
+      # Runs all JVM tests excluding BackupBenchmarkCategory (run manually in benchmarks.yml).
+      - name: Format, JVM tests, lint, and assemble APKs
+        run: >-
+          ./gradlew
+          spotlessCheck
+          :app:testDebugUnitTest
+          :app:lintDebug
+          :app:assembleDebug
+          :app:assembleDebugAndroidTest
+          :app:assembleRelease
+          --stacktrace
 
-      # Also fails on a newly exported schema version that was never committed.
-      - name: Verify committed Room schema
+      # Fails if Room exported a schema change that was not committed under app/schemas/.
+      - name: Verify committed Room v1 baseline schema
         run: |
           git status --porcelain -- app/schemas
           test -z "$(git status --porcelain -- app/schemas)"
 
-  data-instrumented:
-    name: Room migrations, transactions, and restore on an emulator
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - name: Validate Gradle Wrapper
-        uses: gradle/actions/wrapper-validation@v6
-
-      - name: Set up JDK
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-provider: basic
-
-      - name: Make Gradle Wrapper executable
-        run: chmod +x gradlew
-
-      - name: Build app and test APKs
-        run: ./gradlew assembleDebug assembleDebugAndroidTest --stacktrace
-
-      - name: Enable KVM
+      - name: Verify JVM unit tests executed
         run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
+          python3 - <<'EOF'
+          import glob, sys, xml.etree.ElementTree as ET
+          files = sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml"))
+          if not files:
+              sys.exit("No JVM test result XML files found.")
+          total = sum(int(ET.parse(f).getroot().attrib.get("tests", "0")) for f in files)
+          print(f"JVM unit tests executed: {total} across {len(files)} suites")
+          if total <= 0:
+              sys.exit("Zero JVM unit tests executed.")
+          EOF
 
-      # Room migrations, DAO/repository transactions, backup/restore, and the import and calendar stores.
-      # API 33 is minSdk, so the oldest supported SQLite runs every migration.
-      - name: Run data instrumented tests
-        uses: reactivecircus/android-emulator-runner@v2
+      - name: Upload prebuilt debug and androidTest APKs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          api-level: 33
-          target: google_apis
-          arch: x86_64
-          script: >-
-            ./gradlew connectedDebugAndroidTest --stacktrace
-            -Pandroid.testInstrumentationRunnerArguments.package=com.cydoniancitizen.bingee.data.library,com.cydoniancitizen.bingee.data.importexport,com.cydoniancitizen.bingee.data.calendar,com.cydoniancitizen.bingee.data.imports,com.cydoniancitizen.bingee.data.rating,com.cydoniancitizen.bingee.data.settings
-
-      - name: Upload instrumented test reports
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: data-instrumented-test-reports
+          name: debug-and-androidtest-apks
           path: |
-            app/build/reports/androidTests/connected/
-            app/build/outputs/androidTest-results/connected/
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload lint report on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: lint-debug-report
+          path: |
+            app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.sarif
           if-no-files-found: ignore
           retention-days: 14
 
-  ui-instrumented:
-    name: Offline startup and core UI flows on an emulator
+  data-instrumented:
+    name: Room v1 baseline, backfill, backup v1–v4, and data stores (API 33)
+    needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 35
 
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-
-      - name: Validate Gradle Wrapper
-        uses: gradle/actions/wrapper-validation@v6
-
-      - name: Set up JDK
-        uses: actions/setup-java@v5
+      - name: Download prebuilt APKs
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
-          distribution: temurin
-          java-version: "21"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-provider: basic
-
-      - name: Make Gradle Wrapper executable
-        run: chmod +x gradlew
+          name: debug-and-androidtest-apks
+          path: apks
 
       - name: Enable KVM
         run: |
@@ -135,25 +113,173 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Run UI smoke tests without network
-        uses: reactivecircus/android-emulator-runner@v2
+      # API 33 is minSdk. Covers Room v1 baseline, DAOs/repositories, MetadataBackfill,
+      # backup v1–v4 (excluding @BackupBenchmark BackupV4EndToEndBenchmarkTest), TV Time,
+      # credentials, notifications, calendar, ratings, and settings.
+      - name: Run data instrumented tests
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 33
           target: google_apis
           arch: x86_64
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -no-boot-anim -camera-back none
           script: |
+            set -euo pipefail
+            mkdir -p test-logs
+            adb install -r apks/debug/app-debug.apk
+            adb install -r apks/androidTest/debug/app-debug-androidTest.apk
+
+            run_instrument() {
+              local label="$1"
+              shift
+              local log="test-logs/${label}.log"
+              echo "=== ${label} ==="
+              adb shell am instrument -w -e notAnnotation com.cydoniancitizen.bingee.data.importexport.BackupBenchmark "$@" \
+                com.cydoniancitizen.bingee.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
+              if grep -qE "FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|Process crashed" "$log"; then
+                echo "Test failures or crash detected in ${label}"
+                exit 1
+              fi
+              if ! grep -qE "OK \([1-9][0-9]* tests?\)" "$log"; then
+                echo "No non-zero successful completion marker in ${label}"
+                exit 1
+              fi
+            }
+
+            run_instrument "data-packages" -e package \
+              "com.cydoniancitizen.bingee.data.library,com.cydoniancitizen.bingee.data.importexport,com.cydoniancitizen.bingee.data.background,com.cydoniancitizen.bingee.data.calendar,com.cydoniancitizen.bingee.data.imports,com.cydoniancitizen.bingee.data.rating,com.cydoniancitizen.bingee.data.settings,com.cydoniancitizen.bingee.data.credential,com.cydoniancitizen.bingee.data.notification,com.cydoniancitizen.bingee.domain.calendar"
+            run_instrument "data-persistence-error" -e class "com.cydoniancitizen.bingee.data.PersistenceErrorTest"
+
+      - name: Upload data instrumented test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: data-instrumented-test-logs
+          path: test-logs/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  ui-details-instrumented:
+    name: Details, credentials, and design system UI tests (API 33)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Download prebuilt APKs
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: debug-and-androidtest-apks
+          path: apks
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run details, credential, and design system tests
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -no-boot-anim -camera-back none
+          script: |
+            set -euo pipefail
+            mkdir -p test-logs
+            adb install -r apks/debug/app-debug.apk
+            adb install -r apks/androidTest/debug/app-debug-androidTest.apk
+
+            log="test-logs/ui-details.log"
+            adb shell am instrument -w \
+              -e notAnnotation com.cydoniancitizen.bingee.data.importexport.BackupBenchmark \
+              -e package "com.cydoniancitizen.bingee.feature.details,com.cydoniancitizen.bingee.feature.credential,com.cydoniancitizen.bingee.core.designsystem.component" \
+              com.cydoniancitizen.bingee.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
+            if grep -qE "FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|Process crashed" "$log"; then
+              exit 1
+            fi
+            if ! grep -qE "OK \([1-9][0-9]* tests?\)" "$log"; then
+              echo "No non-zero successful completion marker in ui-details"
+              exit 1
+            fi
+
+      - name: Upload UI details test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ui-details-instrumented-test-logs
+          path: test-logs/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  ui-flows-instrumented:
+    name: Core UI flows, Watch Time, history, settings, and offline launch (API 33)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Download prebuilt APKs
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: debug-and-androidtest-apks
+          path: apks
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run core UI flow and offline launch tests
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 33
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -no-boot-anim -camera-back none
+          script: |
+            set -euo pipefail
+            mkdir -p test-logs
+            adb install -r apks/debug/app-debug.apk
+            adb install -r apks/androidTest/debug/app-debug-androidTest.apk
+
+            run_instrument() {
+              local label="$1"
+              shift
+              local log="test-logs/${label}.log"
+              echo "=== ${label} ==="
+              adb shell am instrument -w -e notAnnotation com.cydoniancitizen.bingee.data.importexport.BackupBenchmark "$@" \
+                com.cydoniancitizen.bingee.test/androidx.test.runner.AndroidJUnitRunner | tee "$log"
+              if grep -qE "FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED|Process crashed" "$log"; then
+                echo "Test failures or crash detected in ${label}"
+                exit 1
+              fi
+              if ! grep -qE "OK \([1-9][0-9]* tests?\)" "$log"; then
+                echo "No non-zero successful completion marker in ${label}"
+                exit 1
+              fi
+            }
+
+            run_instrument "ui-feature-packages" -e package \
+              "com.cydoniancitizen.bingee.feature.home,com.cydoniancitizen.bingee.feature.search,com.cydoniancitizen.bingee.feature.profile,com.cydoniancitizen.bingee.feature.history,com.cydoniancitizen.bingee.feature.notifications,com.cydoniancitizen.bingee.feature.settings,com.cydoniancitizen.bingee.feature.tvtimeimport,com.cydoniancitizen.bingee.app"
+            run_instrument "ui-root-classes" -e class \
+              "com.cydoniancitizen.bingee.BingeeImageLoaderTest,com.cydoniancitizen.bingee.LauncherShortcutNavigationTest,com.cydoniancitizen.bingee.NotificationActivityNavigationTest"
+
             adb shell cmd connectivity airplane-mode enable
             adb shell svc wifi disable
             adb shell svc data disable
-            ./gradlew connectedDebugAndroidTest --stacktrace '-Pandroid.testInstrumentationRunnerArguments.class=com.cydoniancitizen.bingee.OfflineLaunchTest#firstLaunchContinuesOfflineToHome,com.cydoniancitizen.bingee.feature.home.HomeScreenTest#emptyLoadingAndLastUpdateStatesAreVisible,com.cydoniancitizen.bingee.feature.search.SearchScreenTest#queryInputClearAndCategoryActionsAreExplicit,com.cydoniancitizen.bingee.feature.search.SearchScreenTest#rowOpensDetailsButLibraryActionDoesNotNavigate,com.cydoniancitizen.bingee.feature.details.MediaDetailsScreenTest#movieDetailsRenderWatchedActionAndTitleRatingControls,com.cydoniancitizen.bingee.feature.details.MediaDetailsScreenTest#staleRefreshErrorAndRefreshIndicatorKeepCachedContentVisible,com.cydoniancitizen.bingee.feature.settings.DataBackupSettingsScreenTest#backupActionsAndTvTimeImportAreReachable,com.cydoniancitizen.bingee.feature.settings.BackupViewModelTest#validationRunsOnItsOwnDispatcherAndNothingIsWrittenBeforeConfirmation,com.cydoniancitizen.bingee.NotificationActivityNavigationTest#coldStartNavigatesOnceAndBackReturnsToHome'
+            run_instrument "ui-offline-launch" -e class "com.cydoniancitizen.bingee.OfflineLaunchTest"
 
-      - name: Upload UI test reports
+      - name: Upload UI flows test logs on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ui-instrumented-test-reports
-          path: |
-            app/build/reports/androidTests/connected/
-            app/build/outputs/androidTest-results/connected/
+          name: ui-flows-instrumented-test-logs
+          path: test-logs/
           if-no-files-found: ignore
           retention-days: 14
